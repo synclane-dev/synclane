@@ -12,7 +12,7 @@ Some things that would be welcome are listed under [Ideas](#ideas) below.
 
 ## Building and testing
 
-You need the .NET 10 SDK.
+You need the .NET 10 SDK, 10.0.400 or later (`global.json`), which the C# Dev Kit also asks for.
 
 ```bash
 dotnet build
