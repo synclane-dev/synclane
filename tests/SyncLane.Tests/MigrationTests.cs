@@ -22,6 +22,17 @@ public class MigrationTests : PostgresTest
     }
 
     [PostgresFact]
+    public async Task The_jobs_table_is_vacuumed_after_two_percent_of_it_changes_and_running_the_script_again_keeps_a_value_set_since()
+    {
+        var migrated = await VacuumSettingsAsync();
+        await ExecuteAsync($"ALTER TABLE {Schema}.jobs SET (autovacuum_vacuum_scale_factor = 0.05)");
+        await ExecuteAsync(SyncLaneSchema.Script(Schema));
+
+        Assert.Equal("autovacuum_vacuum_scale_factor=0.02", migrated);
+        Assert.Equal("autovacuum_vacuum_scale_factor=0.05", await VacuumSettingsAsync());
+    }
+
+    [PostgresFact]
     public async Task A_table_created_before_migrations_existed_is_adopted_with_its_jobs()
     {
         await DropSchemaAsync();
@@ -102,6 +113,9 @@ public class MigrationTests : PostgresTest
     }
 
     private Task DropSchemaAsync() => ExecuteAsync($"DROP SCHEMA {Schema} CASCADE");
+
+    private Task<string?> VacuumSettingsAsync() => ScalarAsync<string>(
+        $"SELECT array_to_string(reloptions, ',') FROM pg_class WHERE oid = '{Schema}.jobs'::regclass");
 
     /// <summary>A job written the way an older SyncLane wrote it: straight into the jobs table, without the summary.</summary>
     private Task InsertAsAnOlderVersionAsync(string owner) => ExecuteAsync(
