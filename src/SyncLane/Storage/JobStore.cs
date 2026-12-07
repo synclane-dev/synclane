@@ -221,7 +221,8 @@ internal sealed class JobStore(NpgsqlDataSource dataSource, JobSql sql) : IAsync
 
     /// <summary>Records the latest clean-up of <paramref name="application"/>, over the one before.</summary>
     public async Task RecordCleanUpAsync(
-        string application, DateTimeOffset ranAt, int completed, int abandoned, int buckets, string? failure, CancellationToken cancellationToken)
+        string application, DateTimeOffset ranAt, int completed, int abandoned, int buckets, string? failure,
+        TimeSpan? keepCompleted, TimeSpan? keepAbandoned, CancellationToken cancellationToken)
     {
         await using var command = dataSource.CreateCommand(sql.RecordCleanUp);
         command.Parameters.AddWithValue("application", application);
@@ -231,7 +232,21 @@ internal sealed class JobStore(NpgsqlDataSource dataSource, JobSql sql) : IAsync
         command.Parameters.AddWithValue("abandoned", abandoned);
         command.Parameters.AddWithValue("buckets", buckets);
         command.Parameters.Add(new NpgsqlParameter("failure", NpgsqlTypes.NpgsqlDbType.Text) { Value = (object?)failure ?? DBNull.Value });
+        command.Parameters.Add(new NpgsqlParameter("keep_completed", NpgsqlTypes.NpgsqlDbType.Interval) { Value = (object?)keepCompleted ?? DBNull.Value });
+        command.Parameters.Add(new NpgsqlParameter("keep_abandoned", NpgsqlTypes.NpgsqlDbType.Interval) { Value = (object?)keepAbandoned ?? DBNull.Value });
         await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    /// <summary>The periods an operator set for <paramref name="application"/>; nulls where none was set.</summary>
+    public async Task<(TimeSpan? KeepCompleted, TimeSpan? KeepAbandoned)> RetentionAsync(string application, CancellationToken cancellationToken)
+    {
+        await using var command = dataSource.CreateCommand(sql.Retention);
+        command.Parameters.AddWithValue("application", application);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+            return (null, null);
+
+        return (reader.IsDBNull(0) ? null : reader.GetFieldValue<TimeSpan>(0), reader.IsDBNull(1) ? null : reader.GetFieldValue<TimeSpan>(1));
     }
 
     private async Task<int> DeleteAsync(string statement, IReadOnlyList<string> queues, DateTimeOffset before, int batch, CancellationToken cancellationToken)

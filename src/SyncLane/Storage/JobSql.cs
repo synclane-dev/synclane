@@ -7,6 +7,8 @@ internal sealed class JobSql
 
     public const string CleanUpsTableName = "cleanups";
 
+    public const string RetentionTableName = "retention";
+
     public const string CoverageTableName = "coverage";
 
     public const string StatsTableName = "job_stats";
@@ -523,12 +525,20 @@ internal sealed class JobSql
         RecordCleanUp =
             $"""
             INSERT INTO {schema}.{CleanUpsTableName} AS c
-                (application, ran_at, succeeded, completed_deleted, abandoned_deleted, buckets_deleted, failure)
-            VALUES (@application, @ran_at, @succeeded, @completed, @abandoned, @buckets, @failure)
+                (application, ran_at, succeeded, completed_deleted, abandoned_deleted, buckets_deleted, failure,
+                 keep_completed, keep_abandoned)
+            VALUES (@application, @ran_at, @succeeded, @completed, @abandoned, @buckets, @failure,
+                    @keep_completed, @keep_abandoned)
             ON CONFLICT (application) DO UPDATE
             SET ran_at = excluded.ran_at, succeeded = excluded.succeeded, completed_deleted = excluded.completed_deleted,
                 abandoned_deleted = excluded.abandoned_deleted, buckets_deleted = excluded.buckets_deleted,
-                failure = excluded.failure
+                failure = excluded.failure, keep_completed = excluded.keep_completed, keep_abandoned = excluded.keep_abandoned
+            """;
+
+        // What an operator set for this application; no row, or a null period, keeps the application's settings.
+        Retention =
+            $"""
+            SELECT keep_completed, keep_abandoned FROM {schema}.{RetentionTableName} WHERE application = @application
             """;
 
         Progress =
@@ -665,6 +675,8 @@ internal sealed class JobSql
     public string DeleteAbandoned { get; }
 
     public string RecordCleanUp { get; }
+
+    public string Retention { get; }
 
     public string DeleteOldStats { get; }
 

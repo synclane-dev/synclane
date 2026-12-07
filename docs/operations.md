@@ -152,7 +152,13 @@ SyncLane deletes old jobs itself. Instances that run the planner do it at start-
 | Jobs that are still to run, however old: pending, running, failed and deferred. | Manual jobs given up longer ago than `KeepAbandonedJobs` (default 30 days), with their arguments. |
 | Abandoned slices of history, and every abandoned job of an ordered queue. | |
 
-Set `KeepCompletedJobs = null` or `KeepAbandonedJobs = null` to keep those jobs. Deleting is safe at any age: the planner reads `coverage`, not the history, and nothing in your own tables is touched.
+How long they stay is the application's to decide while it runs, not a value to deploy: leave `KeepCompletedJobs` and `KeepAbandonedJobs` at their defaults, and when the table grows, or an audit needs a longer look back, set the periods from the monitor:
+
+```csharp
+await monitor.SetRetentionAsync("shop", keepCompletedJobs: TimeSpan.FromDays(2), keepAbandonedJobs: null, reason: "the table grows", by: user);
+```
+
+`POST /synclane/retention?application=shop&completed=2.00:00:00&reason=…` does the same over HTTP. Each period runs from one hour to 400 days; `null` goes back to the application's setting. Its instances read it at their next clean-up, within the hour; `GetStorageAsync` lists what is set and the periods the latest clean-up used, and the actions log says who set it and why. A period set this way also applies where the setting is `null`. Deleting is safe at any age: the planner reads `coverage`, not the history, and nothing in your own tables is touched.
 
 To see it work, call `GetStorageAsync` (`GET /storage`): each table's size, estimated rows and dead rows, each queue's oldest completed and abandoned job still kept, and each application's latest clean-up with what it deleted. An oldest completed job far older than `KeepCompletedJobs`, or a clean-up that did not succeed, means old rows are not going; the health check says so after a day.
 

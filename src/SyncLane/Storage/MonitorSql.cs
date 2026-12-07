@@ -51,8 +51,16 @@ internal sealed class MonitorSql
 
         StorageCleanUps =
             $"""
-            SELECT application, ran_at, succeeded, completed_deleted, abandoned_deleted, buckets_deleted, failure
+            SELECT application, ran_at, succeeded, completed_deleted, abandoned_deleted, buckets_deleted, failure,
+                   keep_completed, keep_abandoned
             FROM {schema}.{JobSql.CleanUpsTableName}
+            ORDER BY application
+            """;
+
+        StorageRetention =
+            $"""
+            SELECT application, keep_completed, keep_abandoned, changed_by, reason, changed_at
+            FROM {schema}.{JobSql.RetentionTableName}
             ORDER BY application
             """;
 
@@ -565,6 +573,22 @@ internal sealed class MonitorSql
             FROM (SELECT pg_notify(@channel, json_build_object('control', 'switch', 'application', @application, 'role', @role)::text) FROM switched) AS announced
             """;
 
+        // Both periods are written together: a null keeps the application's setting for that kind of job.
+        SetRetention =
+            $"""
+            WITH set AS (
+                INSERT INTO {schema}.{JobSql.RetentionTableName} AS r
+                    (application, keep_completed, keep_abandoned, changed_by, reason, changed_at)
+                VALUES (@application, @keep_completed, @keep_abandoned, @by, @reason, @now)
+                ON CONFLICT (application) DO UPDATE
+                SET keep_completed = excluded.keep_completed, keep_abandoned = excluded.keep_abandoned,
+                    changed_by = excluded.changed_by, reason = excluded.reason, changed_at = excluded.changed_at
+                RETURNING r.application
+            ),
+            {Logged("retention", "NULL", "NULL", "@target", "(SELECT count(*) FROM set)")}
+            SELECT count(*)::int FROM set
+            """;
+
         // Every switch, and every application and role a live instance runs under, with what those instances run.
         Switches =
             $"""
@@ -697,6 +721,10 @@ internal sealed class MonitorSql
     public string StorageQueues { get; }
 
     public string StorageCleanUps { get; }
+
+    public string StorageRetention { get; }
+
+    public string SetRetention { get; }
 
     public string Actions { get; }
 

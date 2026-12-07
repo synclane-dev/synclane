@@ -14,6 +14,34 @@ public sealed record StorageReport
 
     /// <summary>The latest clean-up of each application that ran one, by application.</summary>
     public required IReadOnlyList<CleanUpRun> CleanUps { get; init; }
+
+    /// <summary>The retention periods set from the monitor (<see cref="ISyncLaneMonitor.SetRetentionAsync"/>), by application.</summary>
+    public IReadOnlyList<RetentionInfo> Retention { get; init; } = [];
+}
+
+/// <summary>
+/// The retention periods an operator set for one application. A null period keeps what the application's settings say
+/// (<see cref="SyncLaneOptions.KeepCompletedJobs"/>, <see cref="SyncLaneOptions.KeepAbandonedJobs"/>).
+/// </summary>
+public sealed record RetentionInfo
+{
+    /// <summary>The application, as its instances register.</summary>
+    public required string Application { get; init; }
+
+    /// <summary>How long completed recurring and manual jobs stay; <c>null</c> keeps the application's setting.</summary>
+    public TimeSpan? KeepCompletedJobs { get; init; }
+
+    /// <summary>How long abandoned manual jobs stay outside ordered queues; <c>null</c> keeps the application's setting.</summary>
+    public TimeSpan? KeepAbandonedJobs { get; init; }
+
+    /// <summary>Who set it.</summary>
+    public required string By { get; init; }
+
+    /// <summary>Why it was set.</summary>
+    public required string Reason { get; init; }
+
+    /// <summary>When it was last set.</summary>
+    public DateTimeOffset ChangedAt { get; init; }
 }
 
 /// <summary>One table of the schema: its size and what PostgreSQL knows of its dead rows.</summary>
@@ -80,4 +108,10 @@ public sealed record CleanUpRun
 
     /// <summary>The kind of the first failure, such as <c>NpgsqlException</c>; <c>null</c> when it succeeded. The log has the details.</summary>
     public string? Failure { get; init; }
+
+    /// <summary>The period completed jobs were kept for in this clean-up; <c>null</c> when they were all kept.</summary>
+    public TimeSpan? KeepCompletedJobs { get; init; }
+
+    /// <summary>The period abandoned manual jobs were kept for in this clean-up; <c>null</c> when they were all kept.</summary>
+    public TimeSpan? KeepAbandonedJobs { get; init; }
 }

@@ -89,6 +89,26 @@ public class MonitorActionTests : PostgresTest
         Assert.Equal(["v1", "v2", "o1", "o2"], order);
     }
 
+    [PostgresFact]
+    public async Task A_retention_is_set_listed_and_logged_and_a_period_out_of_range_or_a_bad_name_is_refused()
+    {
+        var monitor = Monitor();
+
+        var set = await monitor.SetRetentionAsync("shop", TimeSpan.FromDays(2), null, "the table grows", by: "ops");
+        var tooShort = await monitor.SetRetentionAsync("shop", TimeSpan.FromMinutes(30), null, "typo");
+        var tooLong = await monitor.SetRetentionAsync("shop", null, TimeSpan.FromDays(401), "typo");
+        var badName = await monitor.SetRetentionAsync("my shop", TimeSpan.FromDays(2), null, "typo");
+        var report = (await monitor.GetStorageAsync()).GetValueOrThrow();
+        var actions = (await monitor.GetActionsAsync(new ActionQuery())).Items;
+
+        Assert.Equal(1, set.GetValueOrThrow());
+        var retention = Assert.Single(report.Retention);
+        Assert.Equal(("shop", (TimeSpan?)TimeSpan.FromDays(2), (TimeSpan?)null, "ops", "the table grows", Noon),
+            (retention.Application, retention.KeepCompletedJobs, retention.KeepAbandonedJobs, retention.By, retention.Reason, retention.ChangedAt));
+        Assert.All([tooShort, tooLong, badName], refused => Assert.Equal(SyncErrorCodes.RetentionInvalid, refused.Error!.Code));
+        Assert.Contains(actions, action => action.Action == "retention" && action.Target == "shop: completed jobs 2.00:00:00, abandoned jobs as set");
+    }
+
     private Monitoring.SyncLaneMonitor Monitor() => MonitorTests.MonitorFor(Store, Schema, _clock);
 
     private Task<int> InsertFailedAsync(string owner, JobStatus status, string? error, string queue = Queue) => ExecuteAsync(

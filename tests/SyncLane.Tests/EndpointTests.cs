@@ -208,6 +208,24 @@ public class EndpointTests : PostgresTest
     }
 
     [PostgresFact]
+    public async Task A_retention_is_set_over_http_with_the_action_header_and_an_out_of_range_period_is_a_400()
+    {
+        await using var app = await StartAsync();
+        (string, string) action = (SyncLaneEndpointOptions.ActionHeader, "1");
+
+        var withoutHeader = await SendAsync(app, "POST", "/synclane/retention?application=shop&completed=2.00:00:00&reason=grows", IPAddress.Loopback);
+        var set = await SendAsync(app, "POST", "/synclane/retention?application=shop&completed=2.00:00:00&reason=grows", IPAddress.Loopback, action);
+        var tooShort = await SendAsync(app, "POST", "/synclane/retention?application=shop&abandoned=00:10:00&reason=typo", IPAddress.Loopback, action);
+        var storage = await SendAsync(app, "GET", "/synclane/storage", IPAddress.Loopback);
+
+        Assert.Equal(400, withoutHeader.Status);
+        Assert.Equal((200, "1"), (set.Status, set.Body));
+        Assert.Equal(400, tooShort.Status);
+        Assert.Contains("\"code\":\"SL3019\"", tooShort.Body);
+        Assert.Contains("\"application\":\"shop\",\"keepCompletedJobs\":\"2.00:00:00\",\"keepAbandonedJobs\":null", storage.Body);
+    }
+
+    [PostgresFact]
     public async Task The_storage_report_lists_the_schemas_tables_over_http()
     {
         await using var app = await StartAsync();
@@ -327,7 +345,7 @@ public class EndpointTests : PostgresTest
             .Where(description => description.RelativePath!.StartsWith("synclane/", StringComparison.Ordinal))
             .ToList();
 
-        Assert.Equal(27, descriptions.Count);
+        Assert.Equal(28, descriptions.Count);
         Assert.All(descriptions, description => Assert.Contains(
             description.ActionDescriptor.EndpointMetadata.OfType<ITagsMetadata>(), tags => tags.Tags.Contains("SyncLane")));
         var overview = Assert.Single(descriptions, description => description.RelativePath == "synclane/overview");

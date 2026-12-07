@@ -255,6 +255,23 @@ public interface ISyncLaneMonitor
     /// </summary>
     Task<SyncResult<StorageReport>> GetStorageAsync(CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Sets how long an application's clean-up keeps completed and abandoned jobs, over its <c>KeepCompletedJobs</c> and
+    /// <c>KeepAbandonedJobs</c>, without a deploy: its instances read it at their next clean-up, within the hour. A null
+    /// period goes back to what the application's settings say. Jobs still to run are never deleted, whatever is set.
+    /// Logged with who and why; <see cref="GetStorageAsync"/> lists what is set.
+    /// </summary>
+    /// <param name="application">The application, as <see cref="GetInstancesAsync"/> shows it.</param>
+    /// <param name="keepCompletedJobs">How long completed recurring and manual jobs stay: one hour to 400 days; <c>null</c> for the setting.</param>
+    /// <param name="keepAbandonedJobs">How long abandoned manual jobs stay outside ordered queues: one hour to 400 days; <c>null</c> for the setting.</param>
+    /// <param name="reason">Why, for the actions log.</param>
+    /// <param name="by">Who; the default is the operating system user.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>1 when set. Fails with <see cref="SyncErrorCodes.RetentionInvalid"/> for a name or period that cannot be used.</returns>
+    Task<SyncResult<int>> SetRetentionAsync(
+        string application, TimeSpan? keepCompletedJobs, TimeSpan? keepAbandonedJobs, string reason, string? by = null,
+        CancellationToken cancellationToken = default);
+
     /// <summary>What operators did through the monitor, newest first, with who did it and why. Kept for 400 days.</summary>
     /// <returns>
     /// One page, with <see cref="SyncListResult{T}.Total"/> when <see cref="ActionQuery.IncludeTotal"/> is set. Fails with

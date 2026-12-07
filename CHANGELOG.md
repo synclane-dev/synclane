@@ -6,6 +6,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Added
 
+- How long finished jobs stay is set per application from the monitor, without a deploy: `SetRetentionAsync(application, keepCompletedJobs, keepAbandonedJobs, reason)` and `POST /retention` set either period, from one hour to 400 days, over `KeepCompletedJobs` and `KeepAbandonedJobs`; `null` goes back to the setting. Instances apply it at their next clean-up, within the hour, and every change is in the actions log. `GetStorageAsync` lists the periods set and the ones each application's latest clean-up used. Migration 19 adds the `retention` table and two columns to `cleanups`; `SL3019` refuses a name or period that cannot be used. See [Keeping the table small](docs/operations.md#keeping-the-table-small) and D81.
 - The monitor shows whether old rows are going: `GetStorageAsync` and `GET /storage` return each table's size, estimated and dead rows and last vacuum, from PostgreSQL's own statistics so nothing is counted, each queue's oldest completed and abandoned job still kept, and each application's latest clean-up with what it deleted and whether it finished. Migration 18 adds the `cleanups` table, one row per application. The health check turns Degraded when the clean-up has failed for a day. See [Keeping the table small](docs/operations.md#keeping-the-table-small) and D80.
 - Rate buckets nobody used for 30 days are deleted by the hourly clean-up, so the rows of accounts that left no longer stay for ever; a key used again starts with a full bucket, as a new one does. A request now locks its bucket's row from its first statement, so the clean-up never takes a bucket from under it. See [Keeping the table small](docs/operations.md#keeping-the-table-small) and D79.
 - Manual jobs that were given up are deleted after `KeepAbandonedJobs`, 30 days by default, with their arguments, so failed deliveries no longer stay in the table for ever. Abandoned jobs of ordered queues, which hold their lane until a person skips them, slices of history and recurring jobs are not affected, and jobs still to run are never deleted, however old. `null` keeps them as before. See [Keeping the table small](docs/operations.md#keeping-the-table-small) and D78.
@@ -13,6 +14,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Changed
 
+- `ISyncLaneMonitor` gains `SetRetentionAsync`. A class of your own that implements the interface must add it.
 - `ISyncLaneMonitor` gains `GetStorageAsync`. A class of your own that implements the interface, such as a test double, must add it.
 - Abandoned manual jobs outside ordered queues are now deleted 30 days after they were given up. Set `KeepAbandonedJobs = null` to keep them until someone acts, as before. `RequeueJobAsync` on a deleted one answers `SL3008`.
 

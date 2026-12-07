@@ -109,6 +109,9 @@ public static partial class SyncLaneEndpoints
             repairs.MapPost("/switch", SetSwitchAsync)
                 .Produces<int>().ProducesProblem(StatusCodes.Status400BadRequest).WithName("SyncLane_SetSwitch")
                 .WithSummary("Turns an application's workers and planner on or off, per role, without a deploy; leave one out to follow its settings.");
+            repairs.MapPost("/retention", SetRetentionAsync)
+                .Produces<int>().ProducesProblem(StatusCodes.Status400BadRequest).WithName("SyncLane_SetRetention")
+                .WithSummary("Sets how long an application's clean-up keeps completed and abandoned jobs (completed, abandoned as d.hh:mm:ss), without a deploy; leave one out to follow its settings.");
             repairs.MapPost("/switch/listen", SetListeningAsync)
                 .Produces<int>().ProducesProblem(StatusCodes.Status400BadRequest).WithName("SyncLane_SetListening")
                 .WithSummary("Turns listening for job changes on or off for an application's instances of one role; leave it out to follow its settings.");
@@ -289,6 +292,14 @@ public static partial class SyncLaneEndpoints
     {
         var result = await monitor.SetSwitchAsync(application, role, workers, planner, reason, Who(http), http.RequestAborted);
         LogRepair(loggers.CreateLogger(Producer), Who(http), "set the switch", $"{application} {role}", result.Succeeded);
+        return Answer(result);
+    }
+
+    private static async Task<IResult> SetRetentionAsync(
+        string application, TimeSpan? completed, TimeSpan? abandoned, string reason, ISyncLaneMonitor monitor, HttpContext http, ILoggerFactory loggers)
+    {
+        var result = await monitor.SetRetentionAsync(application, completed, abandoned, reason, Who(http), http.RequestAborted);
+        LogRepair(loggers.CreateLogger(Producer), Who(http), "set the retention", application, result.Succeeded);
         return Answer(result);
     }
 

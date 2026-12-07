@@ -108,6 +108,7 @@ Decide per row of [the inventory](#1-what-the-project-does-today) and write the 
 | Names of new queues, starting with the application's name | code ([step 5](#step-5-declare-the-queue)) | `shop.stores` |
 | Whether it runs workers and the planner | a switch in the database, set from the monitor | `POST /synclane/switch?application=shop&workers=false&reason=…` |
 | Whether it listens for job changes | a switch of its own, set from the monitor | `POST /synclane/switch/listen?application=shop&listen=false&reason=…` |
+| How long finished jobs stay in the table | the defaults (7 days completed, 30 days abandoned); changed from the monitor when needed | `POST /synclane/retention?application=shop&completed=2.00:00:00&reason=…` |
 
 | Layout | When | Settings |
 | --- | --- | --- |
@@ -422,7 +423,7 @@ When the upload got through some other way, close its job without running it:
 await syncLane.CompleteAsync("shop.stores", shop.Id.ToString(), "invoice-upload", [$"invoice:{invoice.Id}"]);
 ```
 
-Arguments hold no credential and are kept small: they are stored in the table ([Working with jobs](jobs.md#arguments)). A job given up is kept 30 days for someone to requeue it, then deleted with its arguments (`KeepAbandonedJobs`); in an ordered queue it waits for a person instead.
+Arguments hold no credential and are kept small: they are stored in the table ([Working with jobs](jobs.md#arguments)). A job given up is kept 30 days for someone to requeue it, then deleted with its arguments; in an ordered queue it waits for a person instead. The period is changed from the monitor, not in settings ([D2](#d2-which-process-does-what)).
 
 Every call returns a result: check `Succeeded`, and map `Error.Kind` with `ToHttpStatusCode()` in an endpoint ([Working with jobs](jobs.md#results-and-errors)).
 
@@ -1805,6 +1806,7 @@ The first digit is the area:
 | `SL3015` | Validation | `SetSwitchAsync` (or `POST /switch`) was given an application or role that is not a usable name: empty, longer than 100 characters, or with a character other than letters, digits, dots, underscores, colons, slashes or hyphens. An empty role is allowed. Nothing was changed. | Give the application and role as the instances list shows them (`GetInstancesAsync`, `GET /instances`). |
 | `SL3016` | Validation | A read that groups owners across queues (`GetFreshnessOwnersAsync`, `GET /freshness/owners`, `GetJobOwnersAsync`, `GET /jobs/owners`) was given no `Queues`, or a queue name that is empty or only spaces. An owner is known by its key on one queue, so such a read needs to be told which queues share owner keys. Nothing was read. | Give the queues whose owners share keys, one or more, as `GetOverviewAsync` lists them (`?queues=a&queues=b` over HTTP). |
 | `SL3017` | Validation | `FreshnessOwnerQuery.StaleAfter` (or `staleAfter`) is zero or negative. Nothing was read. | Give a positive time, such as `1.00:00:00` for a day, or leave it out for the default of 24 hours. |
+| `SL3019` | Validation | `SetRetentionAsync` names an application that is not usable as a name, or a period shorter than one hour or longer than 400 days. Nothing was changed. | Use the application's name as `GetInstancesAsync` shows it, and a period from one hour to 400 days; `null` goes back to the application's `KeepCompletedJobs` or `KeepAbandonedJobs`. |
 | `SL3018` | Validation | `NewJob.Arguments` is longer than 262,144 characters or holds a null character. Nothing was enqueued. | Keep in the arguments only what the handler cannot look up, such as the body of a delivery, and let it read the rest by the job's owner and dedup key. |
 | `SL3101` | Conflict | `EnqueueAsync` found a job with the same owner, type and dedup key, or `EnqueueOrReplaceAsync` found a planned job with them. | Requeue the existing job, use another key, or call `EnqueueOrReplaceAsync` to let a job enqueued by hand take the new request's place. |
 | `SL3102` | Conflict | The job's status does not allow the action: a requeue takes failed, deferred and abandoned jobs, a restart takes any job that is not running. Nothing was changed. | Wait for a running job to end, or use the action that fits its status. |
@@ -2346,8 +2348,8 @@ Every setting has a default that is right for most installations; set one only f
 | `AddBudget(name, limit, per, burst, start)` | none | A rate budget: at most `limit` requests per `per`, at most `burst` at once (default 1, evenly spaced). It starts at `start` times the limit (default 1) and learns below it. |
 | `Application` | the host's application name | The name instances register under, and the switches and the monitor know the application by. Copies of one application share its queues; another application that runs one of them is refused at start-up. Set it, to a name of its own, in every application that shares a schema with others: the default is the entry assembly's name, which projects built from one template often share (`Api`), and SyncLane warns when two applications use one. See [Several applications on one schema](operations.md#several-applications-on-one-schema). |
 | `Role` | none | What this copy of the application does, when one build runs as several kinds of process, such as web instances and a worker: set `SyncLane__Role=worker` in the worker's environment. The monitor shows it per instance, and switches are set per application and role. |
-| `KeepCompletedJobs` | 7 days | How long completed recurring and manual jobs stay before instances that run the planner delete them. Initial jobs and unfinished jobs stay. `null` keeps everything. |
-| `KeepAbandonedJobs` | 30 days | How long manual jobs that were given up stay, for someone to requeue them, before they are deleted. Abandoned jobs of ordered queues, slices of history and recurring jobs are not affected. `null` keeps them until someone requeues or skips them. |
+| `KeepCompletedJobs` | 7 days | How long completed recurring and manual jobs stay before instances that run the planner delete them. Initial jobs and unfinished jobs stay. `null` keeps everything. Leave it as it is and change it from the monitor (`SetRetentionAsync`) without a deploy. |
+| `KeepAbandonedJobs` | 30 days | How long manual jobs that were given up stay, for someone to requeue them, before they are deleted. Abandoned jobs of ordered queues, slices of history and recurring jobs are not affected. `null` keeps them until someone requeues or skips them. Change it from the monitor (`SetRetentionAsync`) without a deploy. |
 | `MaxBudgetWait` | 30 seconds | The longest a request waits for a budget's token inside a job; a longer wait postpones the job. |
 | `queue.Concurrency` | `1` | Jobs of the queue one process runs at once. `1` makes the queue strictly sequential. |
 | `queue.Ordered` | `false` | Take each lane's jobs strictly in the order they were created: one that failed or was abandoned holds the jobs behind it until it completes or is skipped. Only that queue and lane wait. See [Ordered queues](operations.md#ordered-queues). |
@@ -2944,7 +2946,13 @@ SyncLane deletes old jobs itself. Instances that run the planner do it at start-
 | Jobs that are still to run, however old: pending, running, failed and deferred. | Manual jobs given up longer ago than `KeepAbandonedJobs` (default 30 days), with their arguments. |
 | Abandoned slices of history, and every abandoned job of an ordered queue. | |
 
-Set `KeepCompletedJobs = null` or `KeepAbandonedJobs = null` to keep those jobs. Deleting is safe at any age: the planner reads `coverage`, not the history, and nothing in your own tables is touched.
+How long they stay is the application's to decide while it runs, not a value to deploy: leave `KeepCompletedJobs` and `KeepAbandonedJobs` at their defaults, and when the table grows, or an audit needs a longer look back, set the periods from the monitor:
+
+```csharp
+await monitor.SetRetentionAsync("shop", keepCompletedJobs: TimeSpan.FromDays(2), keepAbandonedJobs: null, reason: "the table grows", by: user);
+```
+
+`POST /synclane/retention?application=shop&completed=2.00:00:00&reason=…` does the same over HTTP. Each period runs from one hour to 400 days; `null` goes back to the application's setting. Its instances read it at their next clean-up, within the hour; `GetStorageAsync` lists what is set and the periods the latest clean-up used, and the actions log says who set it and why. A period set this way also applies where the setting is `null`. Deleting is safe at any age: the planner reads `coverage`, not the history, and nothing in your own tables is touched.
 
 To see it work, call `GetStorageAsync` (`GET /storage`): each table's size, estimated rows and dead rows, each queue's oldest completed and abandoned job still kept, and each application's latest clean-up with what it deleted. An oldest completed job far older than `KeepCompletedJobs`, or a clean-up that did not succeed, means old rows are not going; the health check says so after a day.
 
@@ -3299,6 +3307,7 @@ How to see what SyncLane does: the monitor's questions, live changes, the HTTP e
 | `GetBudgetsAsync(query)` | Each rate budget and key: the rate it learned, the limit the API reports and any operator's limit, whether it is paused, when it was last refused. `Search` finds buckets whose budget name or key contains the text, ignoring case; `IncludeTotal` also counts the matching buckets into `Total`, for a pager that shows "page 2 of 7". |
 | `GetInstancesAsync()` | Every process of every application: host, role, version, queues, whether it runs workers, the planner and listening, and whether it is alive, stopped (and when) or gone without stopping. Stopped and gone ones stay listed for a day. `SharesNameWith` names live instances under the same application that declare none of its queues and job types: most likely another application that took the same name. `FollowsSwitches` is false for an instance of a version that does not read switches. |
 | `GetStorageAsync()` | How much room the tables take (PostgreSQL's estimates of rows, size, dead rows, last vacuum), each queue's oldest completed and abandoned job still kept, and each application's latest clean-up: when, whether it finished, and what it deleted. Counts no table. |
+| `SetRetentionAsync(application, keepCompletedJobs, keepAbandonedJobs, reason)` | How long the application's clean-up keeps completed and abandoned jobs, over its settings and without a deploy; `null` goes back to the setting. Applied within the hour, logged with who and why. |
 | `GetSwitchesAsync()` | Each application and role: the switch an operator set, if any, how many of its live instances run workers and the planner, and how many run a version that ignores switches (`IgnoringSwitch`). |
 | `GetVolumeAsync(query)` | Completed jobs, records, failed attempts and abandoned jobs per hour or day, kept for 400 days. |
 
@@ -3404,6 +3413,7 @@ app.MapSyncLane("/synclane").RequireAuthorization("ops");
 | GET | `/pauses` | The pauses in force: who, why, until when |
 | GET | `/budget-limits` | The budget limits in force: who, why, until when |
 | GET | `/storage` | How much room the tables take, each queue's oldest kept jobs, and each application's latest clean-up. |
+| POST | `/retention?application=&completed=&abandoned=&reason=` | How long an application's clean-up keeps completed and abandoned jobs (`d.hh:mm:ss`, one hour to 400 days); leave one out to follow its settings. |
 | GET | `/switches` | Each application and role: its switch, how many live instances run workers and the planner and listen, and how many ignore switches because they run an older version |
 | GET | `/actions?queue=&owner=&search=&limit=&cursor=&includeTotal=` | What operators did, newest first, with who and why; `search` finds text in the action, queue, owner, target, reason or who did it; `includeTotal=true` adds `total`, the number of matches over every page |
 | POST | `/pause?queue=&owner=&reason=&until=` | Emergency stop of a queue or one owner: running jobs are cut and handed back |

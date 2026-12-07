@@ -89,6 +89,7 @@ Decide per row of [the inventory](#1-what-the-project-does-today) and write the 
 | Names of new queues, starting with the application's name | code ([step 5](#step-5-declare-the-queue)) | `shop.stores` |
 | Whether it runs workers and the planner | a switch in the database, set from the monitor | `POST /synclane/switch?application=shop&workers=false&reason=…` |
 | Whether it listens for job changes | a switch of its own, set from the monitor | `POST /synclane/switch/listen?application=shop&listen=false&reason=…` |
+| How long finished jobs stay in the table | the defaults (7 days completed, 30 days abandoned); changed from the monitor when needed | `POST /synclane/retention?application=shop&completed=2.00:00:00&reason=…` |
 
 | Layout | When | Settings |
 | --- | --- | --- |
@@ -403,7 +404,7 @@ When the upload got through some other way, close its job without running it:
 await syncLane.CompleteAsync("shop.stores", shop.Id.ToString(), "invoice-upload", [$"invoice:{invoice.Id}"]);
 ```
 
-Arguments hold no credential and are kept small: they are stored in the table ([Working with jobs](jobs.md#arguments)). A job given up is kept 30 days for someone to requeue it, then deleted with its arguments (`KeepAbandonedJobs`); in an ordered queue it waits for a person instead.
+Arguments hold no credential and are kept small: they are stored in the table ([Working with jobs](jobs.md#arguments)). A job given up is kept 30 days for someone to requeue it, then deleted with its arguments; in an ordered queue it waits for a person instead. The period is changed from the monitor, not in settings ([D2](#d2-which-process-does-what)).
 
 Every call returns a result: check `Succeeded`, and map `Error.Kind` with `ToHttpStatusCode()` in an endpoint ([Working with jobs](jobs.md#results-and-errors)).
 

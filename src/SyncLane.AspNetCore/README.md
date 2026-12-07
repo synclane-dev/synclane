@@ -23,6 +23,7 @@ app.MapSyncLane("/synclane").RequireAuthorization("ops");
 | GET | `/pauses` | The pauses in force: who, why, until when |
 | GET | `/budget-limits` | The budget limits in force: who, why, until when |
 | GET | `/storage` | How much room the tables take, each queue's oldest kept jobs, and each application's latest clean-up. |
+| POST | `/retention?application=&completed=&abandoned=&reason=` | How long an application's clean-up keeps completed and abandoned jobs (`d.hh:mm:ss`, one hour to 400 days); leave one out to follow its settings. |
 | GET | `/switches` | Each application and role: its switch, how many live instances run workers and the planner and listen, and how many ignore switches because they run an older version |
 | GET | `/actions?queue=&owner=&search=&limit=&cursor=&includeTotal=` | What operators did, newest first, with who and why; `search` finds text in the action, queue, owner, target, reason or who did it; `includeTotal=true` adds `total`, the number of matches over every page |
 | POST | `/pause?queue=&owner=&reason=&until=` | Emergency stop of a queue or one owner: running jobs are cut and handed back |

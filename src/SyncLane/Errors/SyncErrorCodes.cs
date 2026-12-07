@@ -115,6 +115,9 @@ public static class SyncErrorCodes
     /// <summary>A job's arguments are longer than allowed or hold a null character.</summary>
     public const string ArgumentsInvalid = "SL3018";
 
+    /// <summary>A retention period set from the monitor names no usable application or is out of range.</summary>
+    public const string RetentionInvalid = "SL3019";
+
     /// <summary>A job with the same owner, type and dedup key already exists.</summary>
     public const string JobAlreadyExists = "SL3101";
 
