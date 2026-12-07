@@ -42,6 +42,7 @@ return Results.Ok(result.Value);
 - SyncLane never writes it to a log, a trace, a metric or an error. The message of an exception your handler throws is stored in the job's `error` and logged as it is, so keep the arguments out of it: parse with `TryParse` instead of `Parse`, whose message quotes its input.
 - A list of jobs (`GetJobsAsync`, the monitor, the HTTP endpoints) leaves it out; `GetJobAsync(id)` returns it.
 - Put no credential in it: it is kept in the table. Keep it small, and let the handler read by the job's owner and dedup key whatever it can.
+- A job that completes is deleted with its arguments after `KeepCompletedJobs` (7 days); one that was given up, after `KeepAbandonedJobs` (30 days), unless its queue is ordered. Requeue it before then if it should still be sent ([Keeping the table small](operations.md#keeping-the-table-small)).
 
 ## The latest request wins
 

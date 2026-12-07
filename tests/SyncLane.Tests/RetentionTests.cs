@@ -8,6 +8,7 @@ public class RetentionTests : PostgresTest
 {
     private static readonly DateTimeOffset Now = new(2026, 8, 10, 12, 0, 0, TimeSpan.Zero);
     private static readonly TimeSpan Week = TimeSpan.FromDays(7);
+    private static readonly TimeSpan Month = TimeSpan.FromDays(30);
 
     [PostgresFact]
     public async Task Only_completed_recurring_and_manual_jobs_older_than_the_setting_are_deleted()
@@ -43,6 +44,29 @@ public class RetentionTests : PostgresTest
 
         Assert.Equal(count, deleted);
         Assert.Equal(0, await ScalarAsync<long>($"SELECT count(*) FROM {Schema}.jobs"));
+    }
+
+    [PostgresFact]
+    public async Task Only_manual_jobs_given_up_longer_ago_than_the_setting_are_deleted()
+    {
+        var old = Now.AddDays(-45);
+        var recent = Now.AddDays(-3);
+        await InsertRowAsync("a", JobMode.Manual, JobStatus.Abandoned, old, key: "old-delivery", completedAt: old);
+        await InsertRowAsync("a", JobMode.Manual, JobStatus.Abandoned, recent, key: "recent-delivery", completedAt: recent);
+        await InsertRowAsync("a", JobMode.Initial, JobStatus.Abandoned, old, key: "history-slice", completedAt: old);
+        await InsertRowAsync("a", JobMode.Recurring, JobStatus.Abandoned, old, key: "period", completedAt: old);
+        await InsertRowAsync("a", JobMode.Manual, JobStatus.Failed, old, key: "still-trying");
+        await InsertRowAsync("a", JobMode.Manual, JobStatus.Deferred, old, key: "stepped-aside");
+        await InsertRowAsync("a", JobMode.Manual, JobStatus.Pending, old, key: "waiting-for-years");
+        await InsertRowAsync("a", JobMode.Manual, JobStatus.Abandoned, old, key: "other-app", completedAt: old, queue: "another-application");
+
+        var deleted = await Retention().CleanAbandonedAsync([Queue], Month, CancellationToken.None);
+
+        Assert.Equal(1, deleted);
+        Assert.Equal(
+            ["recent-delivery", "history-slice", "period", "still-trying", "stepped-aside", "waiting-for-years"],
+            (await JobsAsync()).Select(job => job.DedupKey));
+        Assert.Equal(1, await ScalarAsync<long>($"SELECT count(*) FROM {Schema}.jobs WHERE queue = 'another-application'"));
     }
 
     private RetentionService Retention() =>

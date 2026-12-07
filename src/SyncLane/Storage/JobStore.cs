@@ -212,9 +212,16 @@ internal sealed class JobStore(NpgsqlDataSource dataSource, JobSql sql) : IAsync
     }
 
     /// <summary>Deletes up to <paramref name="batch"/> completed recurring and manual jobs that completed before <paramref name="before"/>.</summary>
-    public async Task<int> DeleteCompletedAsync(IReadOnlyList<string> queues, DateTimeOffset before, int batch, CancellationToken cancellationToken)
+    public Task<int> DeleteCompletedAsync(IReadOnlyList<string> queues, DateTimeOffset before, int batch, CancellationToken cancellationToken) =>
+        DeleteAsync(sql.DeleteCompleted, queues, before, batch, cancellationToken);
+
+    /// <summary>Deletes one batch of manual jobs given up before <paramref name="before"/>, in the queues named.</summary>
+    public Task<int> DeleteAbandonedAsync(IReadOnlyList<string> queues, DateTimeOffset before, int batch, CancellationToken cancellationToken) =>
+        DeleteAsync(sql.DeleteAbandoned, queues, before, batch, cancellationToken);
+
+    private async Task<int> DeleteAsync(string statement, IReadOnlyList<string> queues, DateTimeOffset before, int batch, CancellationToken cancellationToken)
     {
-        await using var command = dataSource.CreateCommand(sql.DeleteCompleted);
+        await using var command = dataSource.CreateCommand(statement);
         command.Parameters.AddWithValue("queues", queues.ToArray());
         command.Parameters.AddWithValue("before", before.ToUniversalTime());
         command.Parameters.AddWithValue("batch", batch);

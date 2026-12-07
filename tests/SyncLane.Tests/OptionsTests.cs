@@ -132,6 +132,29 @@ public class OptionsTests
     }
 
     [Fact]
+    public void Keeping_abandoned_jobs_for_no_time_is_refused_and_null_keeps_them_until_someone_acts()
+    {
+        var failure = Assert.Throws<SyncLaneException>(() => new ServiceCollection().AddSyncLane(options =>
+        {
+            options.ConnectionString = AnyConnection;
+            options.KeepAbandonedJobs = TimeSpan.Zero;
+        }));
+
+        Assert.StartsWith("SL1003: KeepAbandonedJobs", failure.Message);
+        Assert.Equal(TimeSpan.FromDays(30), new SyncLaneOptions().KeepAbandonedJobs);
+    }
+
+    [Fact]
+    public void Abandoned_jobs_of_ordered_queues_are_never_deleted_since_each_holds_its_lane()
+    {
+        var options = new SyncLaneOptions()
+            .AddQueue("deliveries", queue => queue.Ordered = true)
+            .AddQueue("orders", _ => { });
+
+        Assert.Equal(["orders"], RetentionService.AbandonedQueues(options));
+    }
+
+    [Fact]
     public void An_application_name_that_cannot_be_stored_is_refused_at_start_up()
     {
         var failure = Assert.Throws<SyncLaneException>(() => new ServiceCollection().AddSyncLane(options =>

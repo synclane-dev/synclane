@@ -44,7 +44,7 @@ foreach (var owner in owners.Items)
     Console.WriteLine($"{owner.OwnerName ?? owner.Owner}: {owner.Failed} failed, {owner.Abandoned} abandoned, last job {owner.LastJobAt:u}");
 ```
 
-The counts are of the jobs still in the table. Completed recurring and manual jobs are deleted after `KeepCompletedJobs` (7 days by default), and initial jobs are kept, so `Completed` counts the completed recurring and manual jobs of that last week and every completed initial job; `GetVolumeAsync` counts completions for 400 days.
+The counts are of the jobs still in the table. Completed recurring and manual jobs are deleted after `KeepCompletedJobs` (7 days by default), abandoned manual jobs after `KeepAbandonedJobs` (30 days) outside ordered queues, and initial jobs are kept, so `Completed` counts the completed recurring and manual jobs of that last week and every completed initial job; `GetVolumeAsync` counts completions for 400 days.
 
 `WatchAsync(queue?, owner?)` streams jobs as they are created and change status, from every instance, a moment after each change commits, so a live view or an alert needs no polling:
 

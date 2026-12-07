@@ -115,7 +115,8 @@ internal static class SyncLaneErrors
 
     public static SyncError JobNotFound(long id) => new(
         SyncErrorCodes.JobNotFound, SyncErrorKind.NotFound,
-        $"Job {id} does not exist. Clean-up deletes completed jobs after KeepCompletedJobs, and ForgetOwnerAsync deletes an " +
+        $"Job {id} does not exist. Clean-up deletes completed jobs after KeepCompletedJobs and abandoned manual jobs after " +
+        "KeepAbandonedJobs, and ForgetOwnerAsync deletes an " +
         "owner's jobs; check the id against GetJobsAsync.");
 
     public static SyncError JobStatusNotAllowed(long id, string status, string action, string allowed) => new(
