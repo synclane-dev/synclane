@@ -419,6 +419,8 @@ Every call returns a result: check `Succeeded`, and map `Error.Kind` with `ToHtt
 
 Never delete job rows by hand: the planner's summary would stay, and an owner that came back would never load its history again.
 
+An owner left out of the owner source and never forgotten keeps its rows. SyncLane notices: once a day at most, each planning round records which owners the source listed, and an owner not listed for 90 days is counted in `GetStorageAsync` (`MissingOwners` per queue) and named in a warning in the log. It deletes nothing on its own; forget the ones that left for good with `ForgetOwnerAsync`.
+
 **Done when** a disconnected test owner has no pending jobs, and a reconnected one continues.
 
 ### Step 11. Move from an existing sync

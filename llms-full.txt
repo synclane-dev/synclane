@@ -438,6 +438,8 @@ Every call returns a result: check `Succeeded`, and map `Error.Kind` with `ToHtt
 
 Never delete job rows by hand: the planner's summary would stay, and an owner that came back would never load its history again.
 
+An owner left out of the owner source and never forgotten keeps its rows. SyncLane notices: once a day at most, each planning round records which owners the source listed, and an owner not listed for 90 days is counted in `GetStorageAsync` (`MissingOwners` per queue) and named in a warning in the log. It deletes nothing on its own; forget the ones that left for good with `ForgetOwnerAsync`.
+
 **Done when** a disconnected test owner has no pending jobs, and a reconnected one continues.
 
 ### Step 11. Move from an existing sync
@@ -2962,7 +2964,7 @@ An abandoned recurring job does not pile up: the next period's job replaces it a
 
 When an account only disconnects, call `CancelAsync` and stop returning it from your `IOwnerSource`. If it connects again, call `RequeueAsync` for it: its abandoned slices are still planned and come back with their cursors.
 
-When an account is removed for good, stop returning it from your `IOwnerSource`, then call `ForgetOwnerAsync`, then delete its data. A job running at that moment stops at its next page, and that page may still reach your handler. Do not delete its rows by hand: the summary would stay, and if the account came back its history would never be loaded again.
+When an account is removed for good, stop returning it from your `IOwnerSource`, then call `ForgetOwnerAsync`, then delete its data. If that last step is forgotten, SyncLane says so: each planning round records which owners its source listed, at most once a day per owner, and an owner not listed for 90 days counts in `GetStorageAsync` as one of the queue's `MissingOwners`, with a warning in the log whenever that number changes. Nothing is deleted on its own; owners that were already in the table when you upgraded count from the upgrade. A job running at that moment stops at its next page, and that page may still reach your handler. Do not delete its rows by hand: the summary would stay, and if the account came back its history would never be loaded again.
 
 ## Moving from another system
 
@@ -3306,7 +3308,7 @@ How to see what SyncLane does: the monitor's questions, live changes, the HTTP e
 | `GetProblemsAsync(queue?)` | Failing, deferred and abandoned jobs grouped by error code: "SL5106: 37 jobs, 12 owners" instead of 37 rows. |
 | `GetBudgetsAsync(query)` | Each rate budget and key: the rate it learned, the limit the API reports and any operator's limit, whether it is paused, when it was last refused. `Search` finds buckets whose budget name or key contains the text, ignoring case; `IncludeTotal` also counts the matching buckets into `Total`, for a pager that shows "page 2 of 7". |
 | `GetInstancesAsync()` | Every process of every application: host, role, version, queues, whether it runs workers, the planner and listening, and whether it is alive, stopped (and when) or gone without stopping. Stopped and gone ones stay listed for a day. `SharesNameWith` names live instances under the same application that declare none of its queues and job types: most likely another application that took the same name. `FollowsSwitches` is false for an instance of a version that does not read switches. |
-| `GetStorageAsync()` | How much room the tables take (PostgreSQL's estimates of rows, size, dead rows, last vacuum), each queue's oldest completed and abandoned job still kept, and each application's latest clean-up: when, whether it finished, and what it deleted. Counts no table. |
+| `GetStorageAsync()` | How much room the tables take (PostgreSQL's estimates of rows, size, dead rows, last vacuum), each queue's oldest completed and abandoned job still kept and its owners the owner source has not listed for 90 days, and each application's latest clean-up: when, whether it finished, and what it deleted. Counts no table. |
 | `SetRetentionAsync(application, keepCompletedJobs, keepAbandonedJobs, reason)` | How long the application's clean-up keeps completed and abandoned jobs, over its settings and without a deploy; `null` goes back to the setting. Applied within the hour, logged with who and why. |
 | `GetSwitchesAsync()` | Each application and role: the switch an operator set, if any, how many of its live instances run workers and the planner, and how many run a version that ignores switches (`IgnoringSwitch`). |
 | `GetVolumeAsync(query)` | Completed jobs, records, failed attempts and abandoned jobs per hour or day, kept for 400 days. |

@@ -33,6 +33,9 @@ internal sealed partial class RetentionService(
     /// <summary>The kind of the first failure of the clean-up under way; <c>null</c> while every step finished.</summary>
     private string? _failure;
 
+    /// <summary>The missing owners last logged per queue, so the log says it when the number changes, not every hour.</summary>
+    private readonly Dictionary<string, int> _missingLogged = new(StringComparer.Ordinal);
+
     /// <summary>
     /// How long hourly counts and the operators' actions are kept. Both are small, so a year and more costs little, and an
     /// audit can look back that far.
@@ -70,12 +73,20 @@ internal sealed partial class RetentionService(
 
     private async Task CleanWhileOnAsync(string[] queues, string[] unordered, string[] budgetNames, CancellationToken cleaning)
     {
+        var planned = options.Queues.Where(queue => queue.OwnerSource is not null).Select(queue => queue.Name).ToArray();
+        await CleanWhileOnAsync(queues, unordered, budgetNames, planned, cleaning);
+    }
+
+    private async Task CleanWhileOnAsync(
+        string[] queues, string[] unordered, string[] budgetNames, string[] planned, CancellationToken cleaning)
+    {
         using var timer = new PeriodicTimer(Interval, time);
 
         // Sequential: a timer loop; one clean-up per interval.
         do
         {
             await CleanOnceAsync(queues, unordered, budgetNames, cleaning);
+            await NoteMissingOwnersAsync(planned, cleaning);
         }
         while (await timer.WaitForNextTickAsync(cleaning));
     }
@@ -141,6 +152,34 @@ internal sealed partial class RetentionService(
         }
 
         return deleted;
+    }
+
+    /// <summary>
+    /// Says in the log how many owners of each queue an owner source plans have not been listed for
+    /// <see cref="StorageReport.MissingAfter"/>, when that number changes. Deletes nothing: an owner that left is
+    /// forgotten with <see cref="ISyncLane.ForgetOwnerAsync"/>.
+    /// </summary>
+    internal async Task NoteMissingOwnersAsync(IReadOnlyList<string> planned, CancellationToken cancellationToken)
+    {
+        var before = time.GetUtcNow() - StorageReport.MissingAfter;
+        try
+        {
+            var counts = await Task.WhenAll(planned.Select(queue => store.MissingOwnersAsync(queue, before, cancellationToken)));
+            for (var i = 0; i < planned.Count; i++)
+            {
+                var queue = planned[i];
+                if (_missingLogged.TryGetValue(queue, out var logged) ? logged == counts[i] : counts[i] == 0)
+                    continue;
+
+                _missingLogged[queue] = counts[i];
+                if (counts[i] > 0)
+                    LogMissingOwners(counts[i], queue, StorageReport.MissingAfter.Days);
+            }
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            LogMissingFailed(exception);
+        }
     }
 
     /// <summary>
@@ -241,6 +280,12 @@ internal sealed partial class RetentionService(
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Deleting old abandoned manual jobs stopped after {Deleted} and is tried again in an hour.")]
     private partial void LogAbandonedFailed(Exception exception, int deleted);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "{Missing} owners of queue {Queue} have not been listed by its owner source for {Days} days, most likely accounts that left. Their rows stay until you call ForgetOwnerAsync for each; GetStorageAsync counts them.")]
+    private partial void LogMissingOwners(int missing, string queue, int days);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Counting the owners an owner source no longer lists failed; it is tried again within the hour.")]
+    private partial void LogMissingFailed(Exception exception);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "The retention set from the monitor could not be read; this clean-up keeps the application's settings.")]
     private partial void LogPeriodsFailed(Exception exception);

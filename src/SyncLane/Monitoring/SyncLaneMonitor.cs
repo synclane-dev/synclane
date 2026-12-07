@@ -363,7 +363,7 @@ internal sealed partial class SyncLaneMonitor(
         SyncResult<IReadOnlyList<SwitchInfo>>.Success(await monitor.SwitchesAsync(time.GetUtcNow() - InstanceRules.GoneAfter, cancellationToken));
 
     public async Task<SyncResult<StorageReport>> GetStorageAsync(CancellationToken cancellationToken = default) =>
-        SyncResult<StorageReport>.Success(await monitor.StorageAsync(cancellationToken));
+        SyncResult<StorageReport>.Success(await monitor.StorageAsync(time.GetUtcNow(), cancellationToken));
 
     public async Task<SyncResult<int>> SetRetentionAsync(
         string application, TimeSpan? keepCompletedJobs, TimeSpan? keepAbandonedJobs, string reason, string? by = null,

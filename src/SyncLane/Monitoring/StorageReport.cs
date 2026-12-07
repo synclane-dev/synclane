@@ -15,6 +15,12 @@ public sealed record StorageReport
     /// <summary>The latest clean-up of each application that ran one, by application.</summary>
     public required IReadOnlyList<CleanUpRun> CleanUps { get; init; }
 
+    /// <summary>
+    /// How long an owner its queue's owner source no longer lists counts as missing: 90 days, long enough that an account
+    /// paused or between contracts is not counted.
+    /// </summary>
+    public static TimeSpan MissingAfter { get; } = TimeSpan.FromDays(90);
+
     /// <summary>The retention periods set from the monitor (<see cref="ISyncLaneMonitor.SetRetentionAsync"/>), by application.</summary>
     public IReadOnlyList<RetentionInfo> Retention { get; init; } = [];
 }
@@ -83,6 +89,13 @@ public sealed record QueueStorage
     /// queues keep theirs until someone skips them (<see cref="SyncLaneOptions.KeepAbandonedJobs"/>).
     /// </summary>
     public DateTimeOffset? OldestAbandonedAt { get; init; }
+
+    /// <summary>
+    /// Owners the queue's owner source has not listed for <see cref="StorageReport.MissingAfter"/>: most likely accounts
+    /// that left, whose rows stay until you call <see cref="ISyncLane.ForgetOwnerAsync"/>. 0 for a queue that only
+    /// receives jobs by hand. Nothing is deleted on its own.
+    /// </summary>
+    public int MissingOwners { get; init; }
 }
 
 /// <summary>The latest clean-up of one application: when it ran, whether it finished, and what it deleted.</summary>

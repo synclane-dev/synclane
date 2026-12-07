@@ -168,7 +168,7 @@ An abandoned recurring job does not pile up: the next period's job replaces it a
 
 When an account only disconnects, call `CancelAsync` and stop returning it from your `IOwnerSource`. If it connects again, call `RequeueAsync` for it: its abandoned slices are still planned and come back with their cursors.
 
-When an account is removed for good, stop returning it from your `IOwnerSource`, then call `ForgetOwnerAsync`, then delete its data. A job running at that moment stops at its next page, and that page may still reach your handler. Do not delete its rows by hand: the summary would stay, and if the account came back its history would never be loaded again.
+When an account is removed for good, stop returning it from your `IOwnerSource`, then call `ForgetOwnerAsync`, then delete its data. If that last step is forgotten, SyncLane says so: each planning round records which owners its source listed, at most once a day per owner, and an owner not listed for 90 days counts in `GetStorageAsync` as one of the queue's `MissingOwners`, with a warning in the log whenever that number changes. Nothing is deleted on its own; owners that were already in the table when you upgraded count from the upgrade. A job running at that moment stops at its next page, and that page may still reach your handler. Do not delete its rows by hand: the summary would stay, and if the account came back its history would never be loaded again.
 
 ## Moving from another system
 

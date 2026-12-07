@@ -448,13 +448,15 @@ internal sealed class MonitorStore(NpgsqlDataSource dataSource, MonitorSql sql)
     }
 
     /// <summary>The schema's tables, each queue's oldest kept rows, the latest clean-ups and the periods set, in one round trip.</summary>
-    public async Task<StorageReport> StorageAsync(CancellationToken cancellationToken)
+    public async Task<StorageReport> StorageAsync(DateTimeOffset now, CancellationToken cancellationToken)
     {
         await using var batch = dataSource.CreateBatch();
         var tables = new NpgsqlBatchCommand(sql.StorageTables);
         tables.Parameters.AddWithValue("schema", sql.Schema);
         batch.BatchCommands.Add(tables);
-        batch.BatchCommands.Add(new NpgsqlBatchCommand(sql.StorageQueues));
+        var queues = new NpgsqlBatchCommand(sql.StorageQueues);
+        queues.Parameters.AddWithValue("missing_before", (now - StorageReport.MissingAfter).ToUniversalTime());
+        batch.BatchCommands.Add(queues);
         batch.BatchCommands.Add(new NpgsqlBatchCommand(sql.StorageCleanUps));
         batch.BatchCommands.Add(new NpgsqlBatchCommand(sql.StorageRetention));
 
@@ -483,6 +485,7 @@ internal sealed class MonitorStore(NpgsqlDataSource dataSource, MonitorSql sql)
                 Queue = reader.GetString(0),
                 OldestCompletedAt = reader.IsDBNull(1) ? null : reader.GetFieldValue<DateTimeOffset>(1),
                 OldestAbandonedAt = reader.IsDBNull(2) ? null : reader.GetFieldValue<DateTimeOffset>(2),
+                MissingOwners = reader.GetInt32(3),
             });
         }
 

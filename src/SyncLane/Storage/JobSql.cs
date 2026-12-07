@@ -61,19 +61,30 @@ internal sealed class JobSql
             $"(SELECT o.owner_values::text FROM {owners} AS o WHERE o.queue = j.queue AND o.owner = j.owner)";
 
         // Every owner gets a row, named or not, so search reads this small table and never the jobs. A name or values
-        // replace different ones; missing ones keep what is stored, and unchanged ones write nothing.
-        string Remember(string keys, string names, string values) =>
-            $"""
-            INSERT INTO {owners} AS o (queue, owner, name, owner_values, updated_at)
-            SELECT @queue, t.owner, t.name, t.owner_values::jsonb, @now
-            FROM unnest({keys}, {names}, {values}) AS t(owner, name, owner_values)
-            ON CONFLICT (queue, owner) DO UPDATE
-            SET name = coalesce(excluded.name, o.name),
-                owner_values = coalesce(excluded.owner_values, o.owner_values),
-                updated_at = excluded.updated_at
-            WHERE (excluded.name IS NOT NULL AND o.name IS DISTINCT FROM excluded.name)
-               OR (excluded.owner_values IS NOT NULL AND o.owner_values IS DISTINCT FROM excluded.owner_values)
-            """;
+        // replace different ones; missing ones keep what is stored, and unchanged ones write nothing. A planning round
+        // also records that its owner source listed the owner (listed_at), at most once a day per owner so the round
+        // stays cheap; an enqueue does not, since an owner it names may never be listed.
+        string Remember(string keys, string names, string values, bool listing = false)
+        {
+            var listedAt = listing ? "@now" : "NULL";
+            var stale = listing ? " OR o.listed_at IS NULL OR o.listed_at < @now - interval '1 day'" : "";
+            var listed = listing
+                ? ", listed_at = CASE WHEN o.listed_at IS NULL OR o.listed_at < @now - interval '1 day' THEN excluded.listed_at ELSE o.listed_at END"
+                : "";
+            return $"""
+                INSERT INTO {owners} AS o (queue, owner, name, owner_values, updated_at, listed_at)
+                SELECT @queue, t.owner, t.name, t.owner_values::jsonb, @now, {listedAt}::timestamptz
+                FROM unnest({keys}, {names}, {values}) AS t(owner, name, owner_values)
+                ON CONFLICT (queue, owner) DO UPDATE
+                SET name = coalesce(excluded.name, o.name),
+                    owner_values = coalesce(excluded.owner_values, o.owner_values),
+                    updated_at = CASE WHEN (excluded.name IS NOT NULL AND o.name IS DISTINCT FROM excluded.name)
+                                        OR (excluded.owner_values IS NOT NULL AND o.owner_values IS DISTINCT FROM excluded.owner_values)
+                                      THEN excluded.updated_at ELSE o.updated_at END{listed}
+                WHERE (excluded.name IS NOT NULL AND o.name IS DISTINCT FROM excluded.name)
+                   OR (excluded.owner_values IS NOT NULL AND o.owner_values IS DISTINCT FROM excluded.owner_values){stale}
+                """;
+        }
 
         // Planning facts are fixed when a job is created, so the statement that creates jobs also keeps the summary the
         // planner reads. Proposals that already exist are counted too: a job an older instance inserted during a rolling
@@ -140,7 +151,17 @@ internal sealed class JobSql
             {result}
             """;
 
-        RememberOwners = Remember("@owner_keys", "@owner_names", "@owner_values");
+        RememberOwners = Remember("@owner_keys", "@owner_names", "@owner_values", listing: true);
+
+        // Owners of a queue its owner source has not listed since @before. An owner listed before this column existed
+        // counts from the migration that added it. Served by the owners key, whose rows are one per owner.
+        MissingOwners =
+            $"""
+            SELECT count(*)::int
+            FROM {owners} AS o
+            CROSS JOIN (SELECT applied_at FROM {schema}.{Migrations.TableName} WHERE version = 20) AS m
+            WHERE o.queue = @queue AND coalesce(o.listed_at, m.applied_at) < @before
+            """;
         // With the count comes how many rows the planner believes the table has, so a large insert can be followed by
         // an ANALYZE (see JobStore.EnqueueAsync). Never analysed reads as -1, which counts as empty.
         Enqueue = Insert($"SELECT count(*)::int, (SELECT greatest(reltuples, 0)::bigint FROM pg_class WHERE oid = '{table}'::regclass) FROM inserted");
@@ -675,6 +696,8 @@ internal sealed class JobSql
     public string DeleteAbandoned { get; }
 
     public string RecordCleanUp { get; }
+
+    public string MissingOwners { get; }
 
     public string Retention { get; }
 
