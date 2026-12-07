@@ -9,6 +9,16 @@ namespace SyncLane.Storage;
 /// </summary>
 internal sealed class BudgetStore(NpgsqlDataSource dataSource, BudgetSql sql)
 {
+    /// <summary>Deletes up to <paramref name="batch"/> buckets of the budgets named that nobody used since <paramref name="before"/>.</summary>
+    public async Task<int> DeleteIdleAsync(IReadOnlyList<string> budgets, DateTimeOffset before, int batch, CancellationToken cancellationToken)
+    {
+        await using var command = dataSource.CreateCommand(sql.DeleteIdle);
+        command.Parameters.AddWithValue("budgets", budgets.ToArray());
+        command.Parameters.AddWithValue("before", before.ToUniversalTime());
+        command.Parameters.AddWithValue("batch", batch);
+        return await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     /// <summary>Takes a token from the bucket, now or when it is due, unless that is further away than <paramref name="maxWait"/>.</summary>
     public async Task<Reservation> ReserveAsync(
         BudgetDescription budget, string key, DateTimeOffset now, TimeSpan maxWait, CancellationToken cancellationToken)

@@ -6,6 +6,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Added
 
+- Rate buckets nobody used for 30 days are deleted by the hourly clean-up, so the rows of accounts that left no longer stay for ever; a key used again starts with a full bucket, as a new one does. A request now locks its bucket's row from its first statement, so the clean-up never takes a bucket from under it. See [Keeping the table small](docs/operations.md#keeping-the-table-small) and D79.
 - Manual jobs that were given up are deleted after `KeepAbandonedJobs`, 30 days by default, with their arguments, so failed deliveries no longer stay in the table for ever. Abandoned jobs of ordered queues, which hold their lane until a person skips them, slices of history and recurring jobs are not affected, and jobs still to run are never deleted, however old. `null` keeps them as before. See [Keeping the table small](docs/operations.md#keeping-the-table-small) and D78.
 - A `Dockerfile` at the root of the repository runs `synclane mcp` in a container, built from the source, for MCP directories that build and run servers to list their tools, and for anyone without the .NET SDK. See [Writing recipes with an AI assistant](docs/ai.md).
 
