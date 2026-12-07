@@ -248,6 +248,13 @@ public interface ISyncLaneMonitor
     /// </summary>
     Task<SyncResult<IReadOnlyList<SwitchInfo>>> GetSwitchesAsync(CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// How much room the schema's tables take, the oldest rows each queue keeps, and the latest clean-up of each
+    /// application: whether old jobs and idle rate buckets are going as they should. Sizes and row counts are
+    /// PostgreSQL's own estimates, so this counts no table.
+    /// </summary>
+    Task<SyncResult<StorageReport>> GetStorageAsync(CancellationToken cancellationToken = default);
+
     /// <summary>What operators did through the monitor, newest first, with who did it and why. Kept for 400 days.</summary>
     /// <returns>
     /// One page, with <see cref="SyncListResult{T}.Total"/> when <see cref="ActionQuery.IncludeTotal"/> is set. Fails with

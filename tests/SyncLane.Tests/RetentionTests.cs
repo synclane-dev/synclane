@@ -144,6 +144,59 @@ public class RetentionTests : PostgresTest
 
     private BudgetStore Budgets() => new(Store.DataSource, new BudgetSql(Schema));
 
-    private RetentionService Retention() =>
-        new(new SyncLaneOptions(), Store, Budgets(), new Instances.RoleSwitch(), new ManualClock(Now), NullLogger<RetentionService>.Instance);
+    [PostgresFact]
+    public async Task Each_clean_up_is_recorded_for_the_monitor_with_what_it_deleted()
+    {
+        var month = Now.AddDays(-40);
+        await InsertRowAsync("a", JobMode.Recurring, JobStatus.Completed, month, key: "old", completedAt: month);
+        await InsertRowAsync("a", JobMode.Manual, JobStatus.Abandoned, month, key: "given-up", completedAt: month);
+        await InsertRowAsync("a", JobMode.Recurring, JobStatus.Completed, Now.AddDays(-2), key: "kept", completedAt: Now.AddDays(-2));
+        await InsertBucketAsync("api", "idle-account", month);
+        await ExecuteAsync($"INSERT INTO {Schema}.coverage (queue, owner, type) VALUES ('{Queue}', 'a', 'orders')");
+        var health = new Monitoring.HealthSignals();
+
+        await Retention(health).CleanOnceAsync([Queue], [Queue], ["api"], CancellationToken.None);
+        var report = await new MonitorStore(Store.DataSource, new MonitorSql(Schema)).StorageAsync(CancellationToken.None);
+
+        var run = Assert.Single(report.CleanUps);
+        Assert.Equal(("shop", Now, true, 1, 1, 1, (string?)null),
+            (run.Application, run.RanAt, run.Succeeded, run.CompletedDeleted, run.AbandonedDeleted, run.BucketsDeleted, run.Failure));
+        var queue = Assert.Single(report.Queues);
+        Assert.Equal((Queue, (DateTimeOffset?)Now.AddDays(-2), (DateTimeOffset?)null), (queue.Queue, queue.OldestCompletedAt, queue.OldestAbandonedAt));
+        Assert.Contains(report.Tables, table => table.Table == "jobs" && table.TotalBytes > 0);
+        Assert.Contains(report.Tables, table => table.Table == "cleanups");
+        Assert.Null(health.CleanUpFailingSince);
+    }
+
+    [PostgresFact]
+    public async Task A_clean_up_that_fails_is_recorded_by_kind_and_the_others_steps_still_run()
+    {
+        await InsertBucketAsync("api", "idle-account", Now.AddDays(-40));
+        await ExecuteAsync($"ALTER TABLE {Schema}.jobs RENAME TO jobs_gone");
+        var health = new Monitoring.HealthSignals();
+
+        try
+        {
+            await Retention(health).CleanOnceAsync([Queue], [Queue], ["api"], CancellationToken.None);
+        }
+        finally
+        {
+            await ExecuteAsync($"ALTER TABLE {Schema}.jobs_gone RENAME TO jobs");
+        }
+
+        var run = Assert.Single((await new MonitorStore(Store.DataSource, new MonitorSql(Schema)).StorageAsync(CancellationToken.None)).CleanUps);
+        Assert.Equal((false, 1, "PostgresException"), (run.Succeeded, run.BucketsDeleted, run.Failure));
+        Assert.Equal(Now, health.CleanUpFailingSince);
+    }
+
+    private RetentionService Retention(Monitoring.HealthSignals? health = null) =>
+        new(
+            new SyncLaneOptions(),
+            Store,
+            Budgets(),
+            new Instances.InstanceIdentity("test:1:abc", "test", "shop", "", "0.0.0"),
+            health ?? new Monitoring.HealthSignals(),
+            new Instances.RoleSwitch(),
+            new ManualClock(Now),
+            NullLogger<RetentionService>.Instance);
 }

@@ -362,6 +362,9 @@ internal sealed partial class SyncLaneMonitor(
     public async Task<SyncResult<IReadOnlyList<SwitchInfo>>> GetSwitchesAsync(CancellationToken cancellationToken = default) =>
         SyncResult<IReadOnlyList<SwitchInfo>>.Success(await monitor.SwitchesAsync(time.GetUtcNow() - InstanceRules.GoneAfter, cancellationToken));
 
+    public async Task<SyncResult<StorageReport>> GetStorageAsync(CancellationToken cancellationToken = default) =>
+        SyncResult<StorageReport>.Success(await monitor.StorageAsync(cancellationToken));
+
     public async Task<SyncResult<IReadOnlyList<PauseInfo>>> GetPausesAsync(CancellationToken cancellationToken = default) =>
         SyncResult<IReadOnlyList<PauseInfo>>.Success(await monitor.PausesAsync(time.GetUtcNow(), cancellationToken));
 

@@ -74,6 +74,9 @@ public static partial class SyncLaneEndpoints
         group.MapGet("/switches", GetSwitchesAsync)
             .Produces<IReadOnlyList<SwitchInfo>>().WithName("SyncLane_Switches")
             .WithSummary("Each application and role: its switch, and how many of its live instances run workers and the planner.");
+        group.MapGet("/storage", GetStorageAsync)
+            .Produces<StorageReport>().WithName("SyncLane_Storage")
+            .WithSummary("How much room the tables take, the oldest rows each queue keeps, and each application's latest clean-up.");
         group.MapGet("/actions", GetActionsAsync)
             .Produces<PageOf<OperatorAction>>().ProducesProblem(StatusCodes.Status400BadRequest)
             .WithName("SyncLane_Actions").WithSummary("What operators did, newest first, with who did it and why. Search finds text in any of it; includeTotal counts every match.");
@@ -277,6 +280,9 @@ public static partial class SyncLaneEndpoints
 
     private static async Task<IResult> GetSwitchesAsync(ISyncLaneMonitor monitor, CancellationToken cancellationToken) =>
         Answer(await monitor.GetSwitchesAsync(cancellationToken));
+
+    private static async Task<IResult> GetStorageAsync(ISyncLaneMonitor monitor, CancellationToken cancellationToken) =>
+        Answer(await monitor.GetStorageAsync(cancellationToken));
 
     private static async Task<IResult> SetSwitchAsync(
         string application, string? role, bool? workers, bool? planner, string reason, ISyncLaneMonitor monitor, HttpContext http, ILoggerFactory loggers)

@@ -10,7 +10,14 @@ namespace SyncLane.Storage;
 /// their own rules. Batches are small and skip locked rows, so several instances can clean at once without waiting.
 /// </summary>
 internal sealed partial class RetentionService(
-    SyncLaneOptions options, JobStore store, BudgetStore budgets, Instances.RoleSwitch roles, TimeProvider time, ILogger<RetentionService> logger)
+    SyncLaneOptions options,
+    JobStore store,
+    BudgetStore budgets,
+    Instances.InstanceIdentity identity,
+    Monitoring.HealthSignals health,
+    Instances.RoleSwitch roles,
+    TimeProvider time,
+    ILogger<RetentionService> logger)
     : BackgroundService
 {
     internal static readonly TimeSpan Interval = TimeSpan.FromHours(1);
@@ -22,6 +29,9 @@ internal sealed partial class RetentionService(
     /// at the budget's starting rate, as for a key never used: after a month, what it remembered says nothing about now.
     /// </summary>
     internal static readonly TimeSpan IdleBuckets = TimeSpan.FromDays(30);
+
+    /// <summary>The kind of the first failure of the clean-up under way; <c>null</c> while every step finished.</summary>
+    private string? _failure;
 
     /// <summary>
     /// How long hourly counts and the operators' actions are kept. Both are small, so a year and more costs little, and an
@@ -65,16 +75,39 @@ internal sealed partial class RetentionService(
         // Sequential: a timer loop; one clean-up per interval.
         do
         {
-            if (options.KeepCompletedJobs is { } keepCompleted)
-                await CleanAsync(queues, keepCompleted, cleaning);
-
-            if (options.KeepAbandonedJobs is { } keepAbandoned && unordered.Length > 0)
-                await CleanAbandonedAsync(unordered, keepAbandoned, cleaning);
-
-            if (budgetNames.Length > 0)
-                await CleanIdleBucketsAsync(budgetNames, cleaning);
+            await CleanOnceAsync(queues, unordered, budgetNames, cleaning);
         }
         while (await timer.WaitForNextTickAsync(cleaning));
+    }
+
+    /// <summary>
+    /// Runs every step once, then records what it deleted and whether it finished, for <see cref="ISyncLaneMonitor.GetStorageAsync"/>
+    /// and the health check. A step that fails does not stop the others.
+    /// </summary>
+    internal async Task CleanOnceAsync(
+        IReadOnlyList<string> queues, IReadOnlyList<string> unordered, IReadOnlyList<string> budgetNames, CancellationToken cancellationToken)
+    {
+        _failure = null;
+        var completed = options.KeepCompletedJobs is { } keepCompleted ? await CleanAsync(queues, keepCompleted, cancellationToken) : 0;
+        var abandoned = options.KeepAbandonedJobs is { } keepAbandoned && unordered.Count > 0
+            ? await CleanAbandonedAsync(unordered, keepAbandoned, cancellationToken)
+            : 0;
+        var buckets = budgetNames.Count > 0 ? await CleanIdleBucketsAsync(budgetNames, cancellationToken) : 0;
+
+        var now = time.GetUtcNow();
+        if (_failure is null)
+            health.CleanedUp();
+        else
+            health.CleanUpFailed(now);
+
+        try
+        {
+            await store.RecordCleanUpAsync(identity.Application, now, completed, abandoned, buckets, _failure, cancellationToken);
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            LogRecordFailed(exception);
+        }
     }
 
     /// <summary>Deletes everything that is due, one batch after the other. Returns how many jobs were deleted.</summary>
@@ -101,6 +134,7 @@ internal sealed partial class RetentionService(
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
+            _failure ??= exception.GetType().Name;
             LogFailed(exception, deleted);
         }
 
@@ -139,6 +173,7 @@ internal sealed partial class RetentionService(
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
+            _failure ??= exception.GetType().Name;
             LogAbandonedFailed(exception, deleted);
         }
 
@@ -167,6 +202,7 @@ internal sealed partial class RetentionService(
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
+            _failure ??= exception.GetType().Name;
             LogBucketsFailed(exception, deleted);
         }
 
@@ -184,6 +220,9 @@ internal sealed partial class RetentionService(
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Deleting old abandoned manual jobs stopped after {Deleted} and is tried again in an hour.")]
     private partial void LogAbandonedFailed(Exception exception, int deleted);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The latest clean-up ran but could not be recorded for the monitor; it is recorded again within the hour.")]
+    private partial void LogRecordFailed(Exception exception);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Deleted {Deleted} rate buckets nobody used for {Idle}; a request that needs one again starts it full.")]
     private partial void LogBucketsDeleted(int deleted, TimeSpan idle);

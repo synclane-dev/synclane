@@ -538,6 +538,7 @@ The integration is done when all of these hold:
 - [ ] The existing tests pass, unchanged; the new unit tests and the end-to-end test pass.
 - [ ] The comparison returns no unexplained difference for 7 days in a row, side effects included.
 - [ ] `/health` is `Healthy`; no job is `abandoned` without a known cause.
+- [ ] `GetStorageAsync` (`GET /storage`) shows the application's latest clean-up succeeded within the hour.
 - [ ] The drills of the production trial behaved as expected.
 
 Then turn the old jobs off, keep their code for one more release in case you must turn them back on, and delete it in a later change.
@@ -2473,7 +2474,7 @@ The second one is not decoration. With that index dropped, 24 workers taking job
 
 ## The table
 
-Jobs are in `synclane.jobs`. The full definition is in [schema.sql](schema.sql). Beside it, `synclane.coverage` keeps what the planner needs per owner and type, `synclane.rate_buckets` the rate budgets, `synclane.pauses` and `synclane.budget_limits` what operators set, `synclane.actions` what they did, `synclane.instances` the running processes, and `synclane.migrations` which schema version the database has.
+Jobs are in `synclane.jobs`. The full definition is in [schema.sql](schema.sql). Beside it, `synclane.coverage` keeps what the planner needs per owner and type, `synclane.rate_buckets` the rate budgets, `synclane.pauses` and `synclane.budget_limits` what operators set, `synclane.actions` what they did, `synclane.instances` the running processes, `synclane.cleanups` each application's latest clean-up, and `synclane.migrations` which schema version the database has.
 
 | Column | Meaning |
 | --- | --- |
@@ -2945,6 +2946,8 @@ SyncLane deletes old jobs itself. Instances that run the planner do it at start-
 
 Set `KeepCompletedJobs = null` or `KeepAbandonedJobs = null` to keep those jobs. Deleting is safe at any age: the planner reads `coverage`, not the history, and nothing in your own tables is touched.
 
+To see it work, call `GetStorageAsync` (`GET /storage`): each table's size, estimated rows and dead rows, each queue's oldest completed and abandoned job still kept, and each application's latest clean-up with what it deleted. An oldest completed job far older than `KeepCompletedJobs`, or a clean-up that did not succeed, means old rows are not going; the health check says so after a day.
+
 An abandoned recurring job does not pile up: the next period's job replaces it and reaches back over its window. An abandoned slice of history waits for `RequeueAsync`. An abandoned manual job, such as a delivery that kept failing, waits `KeepAbandonedJobs` for someone to requeue it, then goes: otherwise every delivery that ever failed would stay in the table with its body. In an ordered queue it holds its lane until someone skips it, so it is never deleted for them.
 
 `rate_buckets` holds one small row per budget and key, updated in place. The same clean-up deletes the rows of the budgets the application declares that nobody used for 30 days, such as those of accounts that left; a key that is used again starts with a full bucket at the budget's starting rate, as a new one does. A row a request is using is locked and skipped, so the clean-up never takes a bucket from under a request.
@@ -3073,6 +3076,7 @@ app.MapHealthChecks("/health/ready", new() { Predicate = check => check.Tags.Con
 | Degraded | The latest planning round of a queue failed | No new jobs are planned for it until a round succeeds. The log says why, usually the owner source. |
 | Degraded | A switch turns workers or the planner on, but another application runs one of the queues | They stay off. Rename the queue in one of them, or give both the same `Application`. See [Switching an application on and off](#switching-an-application-on-and-off). |
 | Degraded | Another application registers under the same name | Give one of them a name of its own with `options.Application`. See [Several applications on one schema](#several-applications-on-one-schema). |
+| Degraded | The clean-up of old jobs and idle rate buckets has failed for a day | The tables grow. The log says why; `GetStorageAsync` shows each application's latest clean-up. |
 | Degraded | It does not hear job changes | Workers poll every `PollInterval`. See [Behind a connection pooler](#behind-a-connection-pooler). |
 
 ASP.NET Core answers 200 for degraded and 503 for unhealthy by default, so a readiness probe keeps a degraded instance in service. Use it for readiness rather than liveness: a database outage makes every instance unhealthy at once, and restarting them all helps nothing.
@@ -3294,6 +3298,7 @@ How to see what SyncLane does: the monitor's questions, live changes, the HTTP e
 | `GetProblemsAsync(queue?)` | Failing, deferred and abandoned jobs grouped by error code: "SL5106: 37 jobs, 12 owners" instead of 37 rows. |
 | `GetBudgetsAsync(query)` | Each rate budget and key: the rate it learned, the limit the API reports and any operator's limit, whether it is paused, when it was last refused. `Search` finds buckets whose budget name or key contains the text, ignoring case; `IncludeTotal` also counts the matching buckets into `Total`, for a pager that shows "page 2 of 7". |
 | `GetInstancesAsync()` | Every process of every application: host, role, version, queues, whether it runs workers, the planner and listening, and whether it is alive, stopped (and when) or gone without stopping. Stopped and gone ones stay listed for a day. `SharesNameWith` names live instances under the same application that declare none of its queues and job types: most likely another application that took the same name. `FollowsSwitches` is false for an instance of a version that does not read switches. |
+| `GetStorageAsync()` | How much room the tables take (PostgreSQL's estimates of rows, size, dead rows, last vacuum), each queue's oldest completed and abandoned job still kept, and each application's latest clean-up: when, whether it finished, and what it deleted. Counts no table. |
 | `GetSwitchesAsync()` | Each application and role: the switch an operator set, if any, how many of its live instances run workers and the planner, and how many run a version that ignores switches (`IgnoringSwitch`). |
 | `GetVolumeAsync(query)` | Completed jobs, records, failed attempts and abandoned jobs per hour or day, kept for 400 days. |
 
@@ -3398,6 +3403,7 @@ app.MapSyncLane("/synclane").RequireAuthorization("ops");
 | GET | `/stream?queue=&owner=` | Server-sent events, one `job` event per created job or status change |
 | GET | `/pauses` | The pauses in force: who, why, until when |
 | GET | `/budget-limits` | The budget limits in force: who, why, until when |
+| GET | `/storage` | How much room the tables take, each queue's oldest kept jobs, and each application's latest clean-up. |
 | GET | `/switches` | Each application and role: its switch, how many live instances run workers and the planner and listen, and how many ignore switches because they run an older version |
 | GET | `/actions?queue=&owner=&search=&limit=&cursor=&includeTotal=` | What operators did, newest first, with who and why; `search` finds text in the action, queue, owner, target, reason or who did it; `includeTotal=true` adds `total`, the number of matches over every page |
 | POST | `/pause?queue=&owner=&reason=&until=` | Emergency stop of a queue or one owner: running jobs are cut and handed back |
