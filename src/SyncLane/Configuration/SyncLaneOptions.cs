@@ -91,6 +91,14 @@ public sealed partial class SyncLaneOptions
     /// </summary>
     public TimeSpan? KeepCompletedJobs { get; set; } = TimeSpan.FromDays(7);
 
+    /// <summary>
+    /// How long manual jobs that were given up stay in the table, for someone to requeue them, before instances that run
+    /// the planner delete them. Abandoned jobs of ordered queues are never deleted, since each holds its lane until a
+    /// person skips it; abandoned initial and recurring jobs are kept or replaced as before. Default 30 days; <c>null</c>
+    /// keeps them until someone requeues or skips them.
+    /// </summary>
+    public TimeSpan? KeepAbandonedJobs { get; set; } = TimeSpan.FromDays(30);
+
     internal IReadOnlyList<QueueOptions> Queues => _queues;
 
     /// <summary>
@@ -185,6 +193,9 @@ public sealed partial class SyncLaneOptions
 
         if (KeepCompletedJobs <= TimeSpan.Zero)
             throw new SyncLaneException(SyncLaneErrors.IntervalNotPositive(nameof(KeepCompletedJobs)));
+
+        if (KeepAbandonedJobs <= TimeSpan.Zero)
+            throw new SyncLaneException(SyncLaneErrors.IntervalNotPositive(nameof(KeepAbandonedJobs)));
 
         foreach (var budget in _budgets)
         {

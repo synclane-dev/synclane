@@ -504,6 +504,20 @@ internal sealed class JobSql
                 FOR UPDATE SKIP LOCKED)
             """;
 
+        // Only manual jobs: an abandoned slice of history waits for a requeue and is bounded, and an abandoned recurring job
+        // is replaced by the next period's. Ordered queues are left out by the caller: there an abandoned job holds its lane
+        // until a person skips it. Served by jobs_open, whose rows are the few jobs not completed.
+        DeleteAbandoned =
+            $"""
+            DELETE FROM {table}
+            WHERE id IN (
+                SELECT id
+                FROM {table}
+                WHERE queue = ANY(@queues) AND status = 'abandoned' AND mode = 'manual' AND completed_at < @before
+                LIMIT @batch
+                FOR UPDATE SKIP LOCKED)
+            """;
+
         Progress =
             $"""
             SELECT count(*)::int,
@@ -634,6 +648,8 @@ internal sealed class JobSql
     public string ForgetOwner { get; }
 
     public string DeleteCompleted { get; }
+
+    public string DeleteAbandoned { get; }
 
     public string DeleteOldStats { get; }
 

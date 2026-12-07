@@ -149,11 +149,12 @@ SyncLane deletes old jobs itself. Instances that run the planner do it at start-
 | Kept | Deleted |
 | --- | --- |
 | Initial jobs. They are bounded by the horizon, `GetProgressAsync` counts them, and they record what history was loaded. | Completed recurring and manual jobs older than `KeepCompletedJobs` (default 7 days). |
-| Jobs that have not completed: pending, running, failed, deferred and abandoned. | |
+| Jobs that are still to run, however old: pending, running, failed and deferred. | Manual jobs given up longer ago than `KeepAbandonedJobs` (default 30 days), with their arguments. |
+| Abandoned slices of history, and every abandoned job of an ordered queue. | |
 
-Set `KeepCompletedJobs = null` to keep every job. Deleting is safe at any age: the planner reads `coverage`, not the history.
+Set `KeepCompletedJobs = null` or `KeepAbandonedJobs = null` to keep those jobs. Deleting is safe at any age: the planner reads `coverage`, not the history, and nothing in your own tables is touched.
 
-An abandoned recurring job does not pile up: the next period's job replaces it and reaches back over its window. An abandoned slice of history waits for `RequeueAsync`.
+An abandoned recurring job does not pile up: the next period's job replaces it and reaches back over its window. An abandoned slice of history waits for `RequeueAsync`. An abandoned manual job, such as a delivery that kept failing, waits `KeepAbandonedJobs` for someone to requeue it, then goes: otherwise every delivery that ever failed would stay in the table with its body. In an ordered queue it holds its lane until someone skips it, so it is never deleted for them.
 
 `rate_buckets` holds one small row per budget and key, updated in place. Rows of keys you no longer use can be deleted; a key that is used again starts with a full bucket.
 

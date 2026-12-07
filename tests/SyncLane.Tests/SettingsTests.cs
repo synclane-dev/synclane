@@ -35,6 +35,7 @@ public class SettingsTests
             ["SyncLane:MaxBudgetWait"] = "00:01:00",
             ["SyncLane:Application"] = "worker",
             ["SyncLane:KeepCompletedJobs"] = "30.00:00:00",
+            ["SyncLane:KeepAbandonedJobs"] = "90.00:00:00",
             ["SyncLane:Queues:orders:Concurrency"] = "4",
             ["SyncLane:Queues:orders:MaxAttempts"] = "7",
             ["SyncLane:Queues:orders:LeaseDuration"] = "00:10:00",
@@ -63,6 +64,7 @@ public class SettingsTests
         Assert.Equal(
             (TimeSpan.FromMinutes(2), TimeSpan.FromSeconds(10), TimeSpan.FromMinutes(1), "worker", (TimeSpan?)TimeSpan.FromDays(30)),
             (options.PlanInterval, options.PollInterval, options.MaxBudgetWait, options.Application, options.KeepCompletedJobs));
+        Assert.Equal(TimeSpan.FromDays(90), options.KeepAbandonedJobs);
         Assert.Equal(
             (4, 7, TimeSpan.FromMinutes(10), TimeSpan.FromSeconds(30), TimeSpan.FromHours(2), TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(10)),
             (queue.Concurrency, queue.MaxAttempts, queue.LeaseDuration, queue.RetryBaseDelay, queue.RetryMaxDelay, queue.ThrottleBaseDelay, queue.ThrottleMaxDelay));

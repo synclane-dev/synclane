@@ -422,7 +422,7 @@ When the upload got through some other way, close its job without running it:
 await syncLane.CompleteAsync("shop.stores", shop.Id.ToString(), "invoice-upload", [$"invoice:{invoice.Id}"]);
 ```
 
-Arguments hold no credential and are kept small: they are stored in the table ([Working with jobs](jobs.md#arguments)).
+Arguments hold no credential and are kept small: they are stored in the table ([Working with jobs](jobs.md#arguments)). A job given up is kept 30 days for someone to requeue it, then deleted with its arguments (`KeepAbandonedJobs`); in an ordered queue it waits for a person instead.
 
 Every call returns a result: check `Succeeded`, and map `Error.Kind` with `ToHttpStatusCode()` in an endpoint ([Working with jobs](jobs.md#results-and-errors)).
 
@@ -1794,7 +1794,7 @@ The first digit is the area:
 | `SL3005` | Configuration | `RateBudgets.WaitAsync` or `Throttled` was called with a budget that is not declared. | Declare it with `lane.AddBudget(...)`, or correct the name. |
 | `SL3006` | Validation | `MarkLoadedAsync` was given a job type that is not declared with `Windowed`. A snapshot type reads everything on each run, so there is no history to mark. | Mark only windowed types; leave snapshot types to the planner. |
 | `SL3007` | Validation | A range given to `MarkLoadedAsync` starts after it ends, ends in the future, or, for a type without `every`, ends before today (UTC), which would leave the days after it unloaded for good. Nothing is marked. | Correct the range. For a type without `every`, mark history up to today. |
-| `SL3008` | NotFound | `RequeueJobAsync` or `RestartJobAsync` names a job that does not exist. Clean-up deletes completed jobs after `KeepCompletedJobs`, and `ForgetOwnerAsync` deletes an owner's jobs. | Check the id against `GetJobsAsync`. |
+| `SL3008` | NotFound | `RequeueJobAsync` or `RestartJobAsync` names a job that does not exist. Clean-up deletes completed jobs after `KeepCompletedJobs` and abandoned manual jobs after `KeepAbandonedJobs`, and `ForgetOwnerAsync` deletes an owner's jobs. | Check the id against `GetJobsAsync`. |
 | `SL3009` | Validation | `PauseAsync` was given an end (`until`) that is not after now. Nothing was paused. | Give a later end, or none to keep the pause until `ResumeAsync`. |
 | `SL3010` | Validation | `LimitBudgetAsync` was given a limit below 1, a period of zero or less, or an end (`until`) that is not after now. Nothing was changed. | Give at least 1 request per a positive period, and a later end or none. To lift a limit, use `ClearBudgetLimitAsync`. |
 | `SL3011` | Validation | `JobQuery.Search`, `FreshnessQuery.Search`, `FreshnessOwnerQuery.Search`, `JobOwnerQuery.Search`, `ActionQuery.Search` or `BudgetQuery.Search` is empty, only spaces, or longer than `JobQuery.MaxSearchLength` (100) characters. Nothing was read. | Search for part of an owner's key or name (of an action's text for `ActionQuery`, a budget's name or key for `BudgetQuery`), or leave `Search` out to list everything. |
@@ -2257,6 +2257,7 @@ return Results.Ok(result.Value);
 - SyncLane never writes it to a log, a trace, a metric or an error. The message of an exception your handler throws is stored in the job's `error` and logged as it is, so keep the arguments out of it: parse with `TryParse` instead of `Parse`, whose message quotes its input.
 - A list of jobs (`GetJobsAsync`, the monitor, the HTTP endpoints) leaves it out; `GetJobAsync(id)` returns it.
 - Put no credential in it: it is kept in the table. Keep it small, and let the handler read by the job's owner and dedup key whatever it can.
+- A job that completes is deleted with its arguments after `KeepCompletedJobs` (7 days); one that was given up, after `KeepAbandonedJobs` (30 days), unless its queue is ordered. Requeue it before then if it should still be sent ([Keeping the table small](operations.md#keeping-the-table-small)).
 
 ## The latest request wins
 
@@ -2345,6 +2346,7 @@ Every setting has a default that is right for most installations; set one only f
 | `Application` | the host's application name | The name instances register under, and the switches and the monitor know the application by. Copies of one application share its queues; another application that runs one of them is refused at start-up. Set it, to a name of its own, in every application that shares a schema with others: the default is the entry assembly's name, which projects built from one template often share (`Api`), and SyncLane warns when two applications use one. See [Several applications on one schema](operations.md#several-applications-on-one-schema). |
 | `Role` | none | What this copy of the application does, when one build runs as several kinds of process, such as web instances and a worker: set `SyncLane__Role=worker` in the worker's environment. The monitor shows it per instance, and switches are set per application and role. |
 | `KeepCompletedJobs` | 7 days | How long completed recurring and manual jobs stay before instances that run the planner delete them. Initial jobs and unfinished jobs stay. `null` keeps everything. |
+| `KeepAbandonedJobs` | 30 days | How long manual jobs that were given up stay, for someone to requeue them, before they are deleted. Abandoned jobs of ordered queues, slices of history and recurring jobs are not affected. `null` keeps them until someone requeues or skips them. |
 | `MaxBudgetWait` | 30 seconds | The longest a request waits for a budget's token inside a job; a longer wait postpones the job. |
 | `queue.Concurrency` | `1` | Jobs of the queue one process runs at once. `1` makes the queue strictly sequential. |
 | `queue.Ordered` | `false` | Take each lane's jobs strictly in the order they were created: one that failed or was abandoned holds the jobs behind it until it completes or is skipped. Only that queue and lane wait. See [Ordered queues](operations.md#ordered-queues). |
@@ -2938,11 +2940,12 @@ SyncLane deletes old jobs itself. Instances that run the planner do it at start-
 | Kept | Deleted |
 | --- | --- |
 | Initial jobs. They are bounded by the horizon, `GetProgressAsync` counts them, and they record what history was loaded. | Completed recurring and manual jobs older than `KeepCompletedJobs` (default 7 days). |
-| Jobs that have not completed: pending, running, failed, deferred and abandoned. | |
+| Jobs that are still to run, however old: pending, running, failed and deferred. | Manual jobs given up longer ago than `KeepAbandonedJobs` (default 30 days), with their arguments. |
+| Abandoned slices of history, and every abandoned job of an ordered queue. | |
 
-Set `KeepCompletedJobs = null` to keep every job. Deleting is safe at any age: the planner reads `coverage`, not the history.
+Set `KeepCompletedJobs = null` or `KeepAbandonedJobs = null` to keep those jobs. Deleting is safe at any age: the planner reads `coverage`, not the history, and nothing in your own tables is touched.
 
-An abandoned recurring job does not pile up: the next period's job replaces it and reaches back over its window. An abandoned slice of history waits for `RequeueAsync`.
+An abandoned recurring job does not pile up: the next period's job replaces it and reaches back over its window. An abandoned slice of history waits for `RequeueAsync`. An abandoned manual job, such as a delivery that kept failing, waits `KeepAbandonedJobs` for someone to requeue it, then goes: otherwise every delivery that ever failed would stay in the table with its body. In an ordered queue it holds its lane until someone skips it, so it is never deleted for them.
 
 `rate_buckets` holds one small row per budget and key, updated in place. Rows of keys you no longer use can be deleted; a key that is used again starts with a full bucket.
 
@@ -3322,7 +3325,7 @@ foreach (var owner in owners.Items)
     Console.WriteLine($"{owner.OwnerName ?? owner.Owner}: {owner.Failed} failed, {owner.Abandoned} abandoned, last job {owner.LastJobAt:u}");
 ```
 
-The counts are of the jobs still in the table. Completed recurring and manual jobs are deleted after `KeepCompletedJobs` (7 days by default), and initial jobs are kept, so `Completed` counts the completed recurring and manual jobs of that last week and every completed initial job; `GetVolumeAsync` counts completions for 400 days.
+The counts are of the jobs still in the table. Completed recurring and manual jobs are deleted after `KeepCompletedJobs` (7 days by default), abandoned manual jobs after `KeepAbandonedJobs` (30 days) outside ordered queues, and initial jobs are kept, so `Completed` counts the completed recurring and manual jobs of that last week and every completed initial job; `GetVolumeAsync` counts completions for 400 days.
 
 `WatchAsync(queue?, owner?)` streams jobs as they are created and change status, from every instance, a moment after each change commits, so a live view or an alert needs no polling:
 

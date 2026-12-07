@@ -6,7 +6,12 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Added
 
+- Manual jobs that were given up are deleted after `KeepAbandonedJobs`, 30 days by default, with their arguments, so failed deliveries no longer stay in the table for ever. Abandoned jobs of ordered queues, which hold their lane until a person skips them, slices of history and recurring jobs are not affected, and jobs still to run are never deleted, however old. `null` keeps them as before. See [Keeping the table small](docs/operations.md#keeping-the-table-small) and D78.
 - A `Dockerfile` at the root of the repository runs `synclane mcp` in a container, built from the source, for MCP directories that build and run servers to list their tools, and for anyone without the .NET SDK. See [Writing recipes with an AI assistant](docs/ai.md).
+
+### Changed
+
+- Abandoned manual jobs outside ordered queues are now deleted 30 days after they were given up. Set `KeepAbandonedJobs = null` to keep them until someone acts, as before. `RequeueJobAsync` on a deleted one answers `SL3008`.
 
 ## [0.12.1] - 2026-12-01
 

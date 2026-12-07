@@ -41,6 +41,7 @@ internal static class SettingsFromConfiguration
             [nameof(SyncLaneOptions.Application)] = section => Read<string>(section, Text, Words, value => options.Application = value, errors),
             [nameof(SyncLaneOptions.Role)] = section => Read<string>(section, Text, Words, value => options.Role = value, errors),
             [nameof(SyncLaneOptions.KeepCompletedJobs)] = section => Read<TimeSpan>(section, Span, Spans, value => options.KeepCompletedJobs = value, errors),
+            [nameof(SyncLaneOptions.KeepAbandonedJobs)] = section => Read<TimeSpan>(section, Span, Spans, value => options.KeepAbandonedJobs = value, errors),
             ["Queues"] = section => Each(section, errors, options.Queues.Select(queue => queue.Name), name => options.Find(name), (queue, entry) => Queue(queue, entry, errors)),
             ["Budgets"] = section => Each(section, errors, options.DescribeBudgets().Select(budget => budget.Name), name => options.FindBudget(name), (budget, entry) => Budget(options, budget, entry, errors))
         });

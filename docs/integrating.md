@@ -403,7 +403,7 @@ When the upload got through some other way, close its job without running it:
 await syncLane.CompleteAsync("shop.stores", shop.Id.ToString(), "invoice-upload", [$"invoice:{invoice.Id}"]);
 ```
 
-Arguments hold no credential and are kept small: they are stored in the table ([Working with jobs](jobs.md#arguments)).
+Arguments hold no credential and are kept small: they are stored in the table ([Working with jobs](jobs.md#arguments)). A job given up is kept 30 days for someone to requeue it, then deleted with its arguments (`KeepAbandonedJobs`); in an ordered queue it waits for a person instead.
 
 Every call returns a result: check `Succeeded`, and map `Error.Kind` with `ToHttpStatusCode()` in an endpoint ([Working with jobs](jobs.md#results-and-errors)).
 
