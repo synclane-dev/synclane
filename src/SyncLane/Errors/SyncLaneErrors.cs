@@ -166,6 +166,11 @@ internal static class SyncLaneErrors
         $"NewJob.Arguments of {length} characters cannot be used: it is up to {NewJobLimits.Arguments} characters without a null " +
         "character. Keep what the handler cannot look up, and let it read the rest. Nothing was enqueued.");
 
+    public static SyncError RetentionInvalid(string problem) => new(
+        SyncErrorCodes.RetentionInvalid, SyncErrorKind.Validation,
+        $"The retention was not set: {problem}. Name the application as the monitor's instances list shows it, and give " +
+        "each period from one hour to 400 days, or null to keep what the application's settings say.");
+
     public static SyncError BudgetLimitInvalid(string budget, string problem) => new(
         SyncErrorCodes.BudgetLimitInvalid, SyncErrorKind.Validation,
         $"The limit on budget '{budget}' was not set: {problem} Give at least 1 request per a positive period, and an end after now or none.");

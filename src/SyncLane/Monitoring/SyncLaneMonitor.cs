@@ -365,6 +365,31 @@ internal sealed partial class SyncLaneMonitor(
     public async Task<SyncResult<StorageReport>> GetStorageAsync(CancellationToken cancellationToken = default) =>
         SyncResult<StorageReport>.Success(await monitor.StorageAsync(cancellationToken));
 
+    public async Task<SyncResult<int>> SetRetentionAsync(
+        string application, TimeSpan? keepCompletedJobs, TimeSpan? keepAbandonedJobs, string reason, string? by = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(application);
+        ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+
+        if (!SyncLaneOptions.IsValidName(application))
+            return SyncResult<int>.Failure(SyncLaneErrors.RetentionInvalid($"the application '{application}' is not usable as a name"));
+        if (OutOfRange(keepCompletedJobs))
+            return SyncResult<int>.Failure(SyncLaneErrors.RetentionInvalid($"keepCompletedJobs of {keepCompletedJobs} is out of range"));
+        if (OutOfRange(keepAbandonedJobs))
+            return SyncResult<int>.Failure(SyncLaneErrors.RetentionInvalid($"keepAbandonedJobs of {keepAbandonedJobs} is out of range"));
+
+        var target = $"{application}: completed jobs {Period(keepCompletedJobs)}, abandoned jobs {Period(keepAbandonedJobs)}";
+        var set = await monitor.SetRetentionAsync(
+            application, keepCompletedJobs, keepAbandonedJobs, target, Who(by), reason, time.GetUtcNow(), cancellationToken);
+        LogRetentionSet(target, Who(by));
+        return SyncResult<int>.Success(set);
+
+        static bool OutOfRange(TimeSpan? period) => period is { } value && (value < MinRetention || value > MaxRetention);
+
+        static string Period(TimeSpan? period) => period is { } value ? value.ToString("c", CultureInfo.InvariantCulture) : "as set";
+    }
+
     public async Task<SyncResult<IReadOnlyList<PauseInfo>>> GetPausesAsync(CancellationToken cancellationToken = default) =>
         SyncResult<IReadOnlyList<PauseInfo>>.Success(await monitor.PausesAsync(time.GetUtcNow(), cancellationToken));
 
@@ -434,6 +459,15 @@ internal sealed partial class SyncLaneMonitor(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "{By} set the switch of {Switch}.")]
     private partial void LogSwitchSet(string @switch, string by);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Retention set: {Retention}, by {By}.")]
+    private partial void LogRetentionSet(string retention, string by);
+
+    /// <summary>The shortest period an operator may set: shorter would delete a job before anyone could look at it.</summary>
+    internal static readonly TimeSpan MinRetention = TimeSpan.FromHours(1);
+
+    /// <summary>The longest, matching how long hourly counts and operator actions are kept.</summary>
+    internal static readonly TimeSpan MaxRetention = TimeSpan.FromDays(400);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "{By} lifted the limit on budget {Budget} ({Key}).")]
     private partial void LogBudgetLimitCleared(string budget, string key, string by);

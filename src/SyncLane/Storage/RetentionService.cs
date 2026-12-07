@@ -88,9 +88,10 @@ internal sealed partial class RetentionService(
         IReadOnlyList<string> queues, IReadOnlyList<string> unordered, IReadOnlyList<string> budgetNames, CancellationToken cancellationToken)
     {
         _failure = null;
-        var completed = options.KeepCompletedJobs is { } keepCompleted ? await CleanAsync(queues, keepCompleted, cancellationToken) : 0;
-        var abandoned = options.KeepAbandonedJobs is { } keepAbandoned && unordered.Count > 0
-            ? await CleanAbandonedAsync(unordered, keepAbandoned, cancellationToken)
+        var (keepCompleted, keepAbandoned) = await PeriodsAsync(cancellationToken);
+        var completed = keepCompleted is { } completedAfter ? await CleanAsync(queues, completedAfter, cancellationToken) : 0;
+        var abandoned = keepAbandoned is { } abandonedAfter && unordered.Count > 0
+            ? await CleanAbandonedAsync(unordered, abandonedAfter, cancellationToken)
             : 0;
         var buckets = budgetNames.Count > 0 ? await CleanIdleBucketsAsync(budgetNames, cancellationToken) : 0;
 
@@ -102,7 +103,8 @@ internal sealed partial class RetentionService(
 
         try
         {
-            await store.RecordCleanUpAsync(identity.Application, now, completed, abandoned, buckets, _failure, cancellationToken);
+            await store.RecordCleanUpAsync(
+                identity.Application, now, completed, abandoned, buckets, _failure, keepCompleted, keepAbandoned, cancellationToken);
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
@@ -139,6 +141,25 @@ internal sealed partial class RetentionService(
         }
 
         return deleted;
+    }
+
+    /// <summary>
+    /// The periods this clean-up keeps jobs for: what an operator set for the application from the monitor, and where
+    /// nothing is set, the application's own settings. A read that fails keeps the settings, and counts as a failure.
+    /// </summary>
+    private async Task<(TimeSpan? KeepCompleted, TimeSpan? KeepAbandoned)> PeriodsAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var (completed, abandoned) = await store.RetentionAsync(identity.Application, cancellationToken);
+            return (completed ?? options.KeepCompletedJobs, abandoned ?? options.KeepAbandonedJobs);
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            _failure ??= exception.GetType().Name;
+            LogPeriodsFailed(exception);
+            return (options.KeepCompletedJobs, options.KeepAbandonedJobs);
+        }
     }
 
     /// <summary>
@@ -220,6 +241,9 @@ internal sealed partial class RetentionService(
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Deleting old abandoned manual jobs stopped after {Deleted} and is tried again in an hour.")]
     private partial void LogAbandonedFailed(Exception exception, int deleted);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The retention set from the monitor could not be read; this clean-up keeps the application's settings.")]
+    private partial void LogPeriodsFailed(Exception exception);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "The latest clean-up ran but could not be recorded for the monitor; it is recorded again within the hour.")]
     private partial void LogRecordFailed(Exception exception);

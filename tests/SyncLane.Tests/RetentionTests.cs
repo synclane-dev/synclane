@@ -169,6 +169,25 @@ public class RetentionTests : PostgresTest
     }
 
     [PostgresFact]
+    public async Task A_period_set_from_the_monitor_wins_over_the_setting_and_a_missing_one_keeps_it()
+    {
+        await InsertRowAsync("a", JobMode.Recurring, JobStatus.Completed, Now.AddDays(-2), key: "two-days", completedAt: Now.AddDays(-2));
+        await InsertRowAsync("a", JobMode.Manual, JobStatus.Abandoned, Now.AddDays(-20), key: "given-up", completedAt: Now.AddDays(-20));
+        await ExecuteAsync(
+            $"""
+            INSERT INTO {Schema}.retention (application, keep_completed, keep_abandoned, changed_by, reason, changed_at)
+            VALUES ('shop', interval '1 day', NULL, 'ops', 'the table grows', now())
+            """);
+
+        await Retention().CleanOnceAsync([Queue], [Queue], [], CancellationToken.None);
+        var run = Assert.Single((await new MonitorStore(Store.DataSource, new MonitorSql(Schema)).StorageAsync(CancellationToken.None)).CleanUps);
+
+        Assert.Equal(["given-up"], (await JobsAsync()).Select(job => job.DedupKey));
+        Assert.Equal((1, 0, (TimeSpan?)TimeSpan.FromDays(1), (TimeSpan?)TimeSpan.FromDays(30)),
+            (run.CompletedDeleted, run.AbandonedDeleted, run.KeepCompletedJobs, run.KeepAbandonedJobs));
+    }
+
+    [PostgresFact]
     public async Task A_clean_up_that_fails_is_recorded_by_kind_and_the_others_steps_still_run()
     {
         await InsertBucketAsync("api", "idle-account", Now.AddDays(-40));

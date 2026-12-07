@@ -25,6 +25,7 @@ internal static class Migrations
         new(16, "declarations", Declarations),
         new(17, "job arguments", JobArguments),
         new(18, "clean-ups", CleanUps),
+        new(19, "retention", Retention),
     ];
 
     public static int Latest => All[^1].Version;
@@ -475,5 +476,26 @@ internal static class Migrations
             buckets_deleted    integer     NOT NULL DEFAULT 0,
             failure            text
         );
+        """;
+
+    /// <summary>
+    /// How long each application's clean-up keeps completed and abandoned jobs, set from the monitor; a null period keeps
+    /// what the application's settings say. The clean-up reads it every hour, so a change needs no deploy. Each clean-up
+    /// also records the periods it used. Older instances neither read nor write it and keep their settings.
+    /// </summary>
+    private static string Retention(string schema) =>
+        $"""
+        CREATE TABLE IF NOT EXISTS {schema}.{JobSql.RetentionTableName} (
+            application    text        PRIMARY KEY,
+            keep_completed interval,
+            keep_abandoned interval,
+            changed_by     text        NOT NULL,
+            reason         text        NOT NULL,
+            changed_at     timestamptz NOT NULL
+        );
+
+        ALTER TABLE {schema}.{JobSql.CleanUpsTableName}
+            ADD COLUMN IF NOT EXISTS keep_completed interval,
+            ADD COLUMN IF NOT EXISTS keep_abandoned interval;
         """;
 }

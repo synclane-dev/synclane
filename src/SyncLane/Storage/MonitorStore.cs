@@ -432,7 +432,22 @@ internal sealed class MonitorStore(NpgsqlDataSource dataSource, MonitorSql sql)
         return await command.ExecuteScalarAsync(cancellationToken) is int set ? set : 0;
     }
 
-    /// <summary>The schema's tables, each queue's oldest kept rows and the latest clean-ups, in one round trip.</summary>
+    /// <summary>Sets both retention periods of an application and logs it; returns 1.</summary>
+    public async Task<int> SetRetentionAsync(
+        string application, TimeSpan? keepCompleted, TimeSpan? keepAbandoned, string target, string by, string reason, DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        await using var command = dataSource.CreateCommand(sql.SetRetention);
+        command.Parameters.AddWithValue("application", application);
+        command.Parameters.Add(new NpgsqlParameter("keep_completed", NpgsqlDbType.Interval) { Value = (object?)keepCompleted ?? DBNull.Value });
+        command.Parameters.Add(new NpgsqlParameter("keep_abandoned", NpgsqlDbType.Interval) { Value = (object?)keepAbandoned ?? DBNull.Value });
+        command.Parameters.AddWithValue("target", target);
+        command.Parameters.AddWithValue("now", now.ToUniversalTime());
+        AddWho(command.Parameters, by, reason);
+        return await command.ExecuteScalarAsync(cancellationToken) is int set ? set : 0;
+    }
+
+    /// <summary>The schema's tables, each queue's oldest kept rows, the latest clean-ups and the periods set, in one round trip.</summary>
     public async Task<StorageReport> StorageAsync(CancellationToken cancellationToken)
     {
         await using var batch = dataSource.CreateBatch();
@@ -441,6 +456,7 @@ internal sealed class MonitorStore(NpgsqlDataSource dataSource, MonitorSql sql)
         batch.BatchCommands.Add(tables);
         batch.BatchCommands.Add(new NpgsqlBatchCommand(sql.StorageQueues));
         batch.BatchCommands.Add(new NpgsqlBatchCommand(sql.StorageCleanUps));
+        batch.BatchCommands.Add(new NpgsqlBatchCommand(sql.StorageRetention));
 
         await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
         var tableRows = new List<TableStorage>();
@@ -484,10 +500,28 @@ internal sealed class MonitorStore(NpgsqlDataSource dataSource, MonitorSql sql)
                 AbandonedDeleted = reader.GetInt32(4),
                 BucketsDeleted = reader.GetInt32(5),
                 Failure = reader.IsDBNull(6) ? null : reader.GetString(6),
+                KeepCompletedJobs = reader.IsDBNull(7) ? null : reader.GetFieldValue<TimeSpan>(7),
+                KeepAbandonedJobs = reader.IsDBNull(8) ? null : reader.GetFieldValue<TimeSpan>(8),
             });
         }
 
-        return new StorageReport { Tables = tableRows, Queues = queueRows, CleanUps = runs };
+        await reader.NextResultAsync(cancellationToken);
+        var retention = new List<RetentionInfo>();
+        // Sequential: reading rows of one data reader.
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            retention.Add(new RetentionInfo
+            {
+                Application = reader.GetString(0),
+                KeepCompletedJobs = reader.IsDBNull(1) ? null : reader.GetFieldValue<TimeSpan>(1),
+                KeepAbandonedJobs = reader.IsDBNull(2) ? null : reader.GetFieldValue<TimeSpan>(2),
+                By = reader.GetString(3),
+                Reason = reader.GetString(4),
+                ChangedAt = reader.GetFieldValue<DateTimeOffset>(5),
+            });
+        }
+
+        return new StorageReport { Tables = tableRows, Queues = queueRows, CleanUps = runs, Retention = retention };
     }
 
     /// <summary>The switches, and the applications and roles of instances alive since <paramref name="aliveSince"/>.</summary>
