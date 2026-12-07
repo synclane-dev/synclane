@@ -16,8 +16,9 @@ namespace SyncLane;
 /// <para>
 /// Degraded: it has not registered yet, the latest planning round of a queue failed, the switch in the database turns
 /// its workers or planner on but another application runs one of its queues, another application registers under its
-/// name (it declares none of the same queues and job types), or it does not hear job changes (behind a pooler in
-/// transaction mode, or while it reconnects); workers still find jobs by polling.
+/// name (it declares none of the same queues and job types), its clean-up of old jobs and idle rate buckets has failed
+/// for a day, or it does not hear job changes (behind a pooler in transaction mode, or while it reconnects); workers
+/// still find jobs by polling.
 /// </para>
 /// <para>
 /// Each check costs one small query. Descriptions name what is wrong and how to fix it, and never hold a connection
@@ -30,6 +31,9 @@ public sealed class SyncLaneHealthCheck : IHealthCheck
     private readonly Monitoring.HealthSignals _signals;
     private readonly Monitoring.JobChangeFeed _feed;
     private readonly TimeProvider _time;
+
+    /// <summary>How long the clean-up must fail before the check says so: one failed hour is often a database restart.</summary>
+    internal static readonly TimeSpan CleanUpFailingFor = TimeSpan.FromDays(1);
 
     internal SyncLaneHealthCheck(JobStore store, Monitoring.HealthSignals signals, Monitoring.JobChangeFeed feed, TimeProvider time)
     {
@@ -79,6 +83,11 @@ public sealed class SyncLaneHealthCheck : IHealthCheck
                 $"Instances {others} also register as application {application} but declare none of this instance's queues " +
                 "and job types: most likely another application that took the same name, so one switch turns both on and off. " +
                 "Give one of them a name of its own with options.Application (SyncLane:Application).");
+
+        if (_signals.CleanUpFailingSince is { } cleanUpFailing && now - cleanUpFailing >= CleanUpFailingFor)
+            problems.Add(
+                $"Deleting old jobs and idle rate buckets has failed since {cleanUpFailing:O}, so the tables grow. It is " +
+                "tried every hour; the log says why, and GetStorageAsync shows the latest clean-up of each application.");
 
         if (_signals.SwitchRefused is { } refused)
             problems.Add($"The switch in the database turns this instance's workers or planner on, but they stay off: {refused}");

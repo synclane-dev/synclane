@@ -155,6 +155,24 @@ public class HealthCheckTests : PostgresTest
         Assert.Contains("ListenConnectionString", result.Description);
     }
 
+    [PostgresFact]
+    public async Task A_clean_up_that_fails_for_a_day_is_degraded_but_one_failed_hour_is_not()
+    {
+        _signals.Heartbeat(Noon);
+        _signals.CleanUpFailed(Noon - TimeSpan.FromHours(1));
+        var anHour = await CheckAsync();
+        _signals.CleanUpFailed(Noon - TimeSpan.FromHours(30));
+        var stillFirstFailure = _signals.CleanUpFailingSince;
+        _signals.CleanedUp();
+        _signals.CleanUpFailed(Noon - TimeSpan.FromHours(25));
+        var aDay = await CheckAsync();
+
+        Assert.Equal(HealthStatus.Healthy, anHour.Status);
+        Assert.Equal(Noon - TimeSpan.FromHours(1), stillFirstFailure);
+        Assert.Equal(HealthStatus.Degraded, aDay.Status);
+        Assert.Contains("GetStorageAsync", aDay.Description);
+    }
+
     private async Task<HealthCheckResult> CheckAsync(JobStore? store = null, JobChangeFeed? feed = null)
     {
         await using var idle = new JobChangeFeed(ConnectionString!, Store.DataSource, Schema, _clock, NullLogger<JobChangeFeed>.Instance);

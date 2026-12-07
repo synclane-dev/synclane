@@ -5,6 +5,8 @@ internal sealed class JobSql
 {
     public const string TableName = "jobs";
 
+    public const string CleanUpsTableName = "cleanups";
+
     public const string CoverageTableName = "coverage";
 
     public const string StatsTableName = "job_stats";
@@ -518,6 +520,17 @@ internal sealed class JobSql
                 FOR UPDATE SKIP LOCKED)
             """;
 
+        RecordCleanUp =
+            $"""
+            INSERT INTO {schema}.{CleanUpsTableName} AS c
+                (application, ran_at, succeeded, completed_deleted, abandoned_deleted, buckets_deleted, failure)
+            VALUES (@application, @ran_at, @succeeded, @completed, @abandoned, @buckets, @failure)
+            ON CONFLICT (application) DO UPDATE
+            SET ran_at = excluded.ran_at, succeeded = excluded.succeeded, completed_deleted = excluded.completed_deleted,
+                abandoned_deleted = excluded.abandoned_deleted, buckets_deleted = excluded.buckets_deleted,
+                failure = excluded.failure
+            """;
+
         Progress =
             $"""
             SELECT count(*)::int,
@@ -650,6 +663,8 @@ internal sealed class JobSql
     public string DeleteCompleted { get; }
 
     public string DeleteAbandoned { get; }
+
+    public string RecordCleanUp { get; }
 
     public string DeleteOldStats { get; }
 

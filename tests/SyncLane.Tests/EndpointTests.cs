@@ -208,6 +208,18 @@ public class EndpointTests : PostgresTest
     }
 
     [PostgresFact]
+    public async Task The_storage_report_lists_the_schemas_tables_over_http()
+    {
+        await using var app = await StartAsync();
+
+        var storage = await SendAsync(app, "GET", "/synclane/storage", IPAddress.Loopback);
+
+        Assert.Equal(200, storage.Status);
+        Assert.Contains("\"table\":\"jobs\"", storage.Body);
+        Assert.Contains("\"cleanUps\":[", storage.Body);
+    }
+
+    [PostgresFact]
     public async Task A_switch_is_set_and_listed_over_http_and_a_bad_name_is_a_400()
     {
         await using var app = await StartAsync();
@@ -315,7 +327,7 @@ public class EndpointTests : PostgresTest
             .Where(description => description.RelativePath!.StartsWith("synclane/", StringComparison.Ordinal))
             .ToList();
 
-        Assert.Equal(26, descriptions.Count);
+        Assert.Equal(27, descriptions.Count);
         Assert.All(descriptions, description => Assert.Contains(
             description.ActionDescriptor.EndpointMetadata.OfType<ITagsMetadata>(), tags => tags.Tags.Contains("SyncLane")));
         var overview = Assert.Single(descriptions, description => description.RelativePath == "synclane/overview");

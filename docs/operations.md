@@ -154,6 +154,8 @@ SyncLane deletes old jobs itself. Instances that run the planner do it at start-
 
 Set `KeepCompletedJobs = null` or `KeepAbandonedJobs = null` to keep those jobs. Deleting is safe at any age: the planner reads `coverage`, not the history, and nothing in your own tables is touched.
 
+To see it work, call `GetStorageAsync` (`GET /storage`): each table's size, estimated rows and dead rows, each queue's oldest completed and abandoned job still kept, and each application's latest clean-up with what it deleted. An oldest completed job far older than `KeepCompletedJobs`, or a clean-up that did not succeed, means old rows are not going; the health check says so after a day.
+
 An abandoned recurring job does not pile up: the next period's job replaces it and reaches back over its window. An abandoned slice of history waits for `RequeueAsync`. An abandoned manual job, such as a delivery that kept failing, waits `KeepAbandonedJobs` for someone to requeue it, then goes: otherwise every delivery that ever failed would stay in the table with its body. In an ordered queue it holds its lane until someone skips it, so it is never deleted for them.
 
 `rate_buckets` holds one small row per budget and key, updated in place. The same clean-up deletes the rows of the budgets the application declares that nobody used for 30 days, such as those of accounts that left; a key that is used again starts with a full bucket at the budget's starting rate, as a new one does. A row a request is using is locked and skipped, so the clean-up never takes a bucket from under a request.
@@ -282,6 +284,7 @@ app.MapHealthChecks("/health/ready", new() { Predicate = check => check.Tags.Con
 | Degraded | The latest planning round of a queue failed | No new jobs are planned for it until a round succeeds. The log says why, usually the owner source. |
 | Degraded | A switch turns workers or the planner on, but another application runs one of the queues | They stay off. Rename the queue in one of them, or give both the same `Application`. See [Switching an application on and off](#switching-an-application-on-and-off). |
 | Degraded | Another application registers under the same name | Give one of them a name of its own with `options.Application`. See [Several applications on one schema](#several-applications-on-one-schema). |
+| Degraded | The clean-up of old jobs and idle rate buckets has failed for a day | The tables grow. The log says why; `GetStorageAsync` shows each application's latest clean-up. |
 | Degraded | It does not hear job changes | Workers poll every `PollInterval`. See [Behind a connection pooler](#behind-a-connection-pooler). |
 
 ASP.NET Core answers 200 for degraded and 503 for unhealthy by default, so a readiness probe keeps a degraded instance in service. Use it for readiness rather than liveness: a database outage makes every instance unhealthy at once, and restarting them all helps nothing.

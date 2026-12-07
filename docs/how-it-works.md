@@ -77,7 +77,7 @@ The second one is not decoration. With that index dropped, 24 workers taking job
 
 ## The table
 
-Jobs are in `synclane.jobs`. The full definition is in [schema.sql](schema.sql). Beside it, `synclane.coverage` keeps what the planner needs per owner and type, `synclane.rate_buckets` the rate budgets, `synclane.pauses` and `synclane.budget_limits` what operators set, `synclane.actions` what they did, `synclane.instances` the running processes, and `synclane.migrations` which schema version the database has.
+Jobs are in `synclane.jobs`. The full definition is in [schema.sql](schema.sql). Beside it, `synclane.coverage` keeps what the planner needs per owner and type, `synclane.rate_buckets` the rate budgets, `synclane.pauses` and `synclane.budget_limits` what operators set, `synclane.actions` what they did, `synclane.instances` the running processes, `synclane.cleanups` each application's latest clean-up, and `synclane.migrations` which schema version the database has.
 
 | Column | Meaning |
 | --- | --- |
