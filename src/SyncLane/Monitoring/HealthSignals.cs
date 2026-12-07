@@ -33,6 +33,13 @@ internal sealed class HealthSignals
 
     public void Heartbeat(DateTimeOffset at) => Interlocked.Exchange(ref _heartbeatAt, at.UtcTicks);
 
+    /// <summary>Since when this instance's clean-up has failed every time; <c>null</c> while its latest one succeeded.</summary>
+    public DateTimeOffset? CleanUpFailingSince { get; private set; }
+
+    public void CleanedUp() => CleanUpFailingSince = null;
+
+    public void CleanUpFailed(DateTimeOffset at) => CleanUpFailingSince ??= at;
+
     public void Planned(string queue) => _planFailingSince.TryRemove(queue, out _);
 
     public void PlanFailed(string queue, DateTimeOffset at) => _planFailingSince.TryAdd(queue, at);

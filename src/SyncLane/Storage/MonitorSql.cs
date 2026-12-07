@@ -19,6 +19,42 @@ internal sealed class MonitorSql
         var actions = $"{schema}.{JobSql.ActionsTableName}";
         var owners = $"{schema}.{JobSql.OwnersTableName}";
         Channel = ChangeChannel.For(schema);
+        Schema = schema;
+
+        // Sizes and row counts come from PostgreSQL's catalog and statistics, never from counting a table.
+        StorageTables =
+            """
+            SELECT c.relname, greatest(c.reltuples, 0)::bigint, pg_total_relation_size(c.oid),
+                   coalesce(s.n_dead_tup, 0), greatest(s.last_vacuum, s.last_autovacuum)
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid
+            WHERE n.nspname = @schema AND c.relkind = 'r'
+            ORDER BY pg_total_relation_size(c.oid) DESC, c.relname
+            """;
+
+        // The queues come from the small tables that name them. Each oldest row is the first entry of an index:
+        // jobs_finished for completed jobs, jobs_open for the abandoned ones, which are few.
+        StorageQueues =
+            $"""
+            SELECT q.queue,
+                   (SELECT completed_at FROM {jobs}
+                    WHERE queue = q.queue AND status = 'completed' AND mode <> 'initial'
+                    ORDER BY completed_at LIMIT 1),
+                   (SELECT min(completed_at) FROM {jobs}
+                    WHERE queue = q.queue AND status = 'abandoned' AND mode = 'manual')
+            FROM (SELECT queue FROM {coverage}
+                  UNION
+                  SELECT unnest(queues) FROM {instances}) AS q
+            ORDER BY q.queue
+            """;
+
+        StorageCleanUps =
+            $"""
+            SELECT application, ran_at, succeeded, completed_deleted, abandoned_deleted, buckets_deleted, failure
+            FROM {schema}.{JobSql.CleanUpsTableName}
+            ORDER BY application
+            """;
 
         Overview =
             $"""
@@ -653,6 +689,14 @@ internal sealed class MonitorSql
 
     /// <summary>The switches, and the applications and roles of live instances, with what those instances run.</summary>
     public string Switches { get; }
+
+    public string Schema { get; }
+
+    public string StorageTables { get; }
+
+    public string StorageQueues { get; }
+
+    public string StorageCleanUps { get; }
 
     public string Actions { get; }
 

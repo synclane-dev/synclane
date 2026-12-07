@@ -219,6 +219,21 @@ internal sealed class JobStore(NpgsqlDataSource dataSource, JobSql sql) : IAsync
     public Task<int> DeleteAbandonedAsync(IReadOnlyList<string> queues, DateTimeOffset before, int batch, CancellationToken cancellationToken) =>
         DeleteAsync(sql.DeleteAbandoned, queues, before, batch, cancellationToken);
 
+    /// <summary>Records the latest clean-up of <paramref name="application"/>, over the one before.</summary>
+    public async Task RecordCleanUpAsync(
+        string application, DateTimeOffset ranAt, int completed, int abandoned, int buckets, string? failure, CancellationToken cancellationToken)
+    {
+        await using var command = dataSource.CreateCommand(sql.RecordCleanUp);
+        command.Parameters.AddWithValue("application", application);
+        command.Parameters.AddWithValue("ran_at", ranAt.ToUniversalTime());
+        command.Parameters.AddWithValue("succeeded", failure is null);
+        command.Parameters.AddWithValue("completed", completed);
+        command.Parameters.AddWithValue("abandoned", abandoned);
+        command.Parameters.AddWithValue("buckets", buckets);
+        command.Parameters.Add(new NpgsqlParameter("failure", NpgsqlTypes.NpgsqlDbType.Text) { Value = (object?)failure ?? DBNull.Value });
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     private async Task<int> DeleteAsync(string statement, IReadOnlyList<string> queues, DateTimeOffset before, int batch, CancellationToken cancellationToken)
     {
         await using var command = dataSource.CreateCommand(statement);

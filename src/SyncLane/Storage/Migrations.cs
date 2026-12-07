@@ -24,6 +24,7 @@ internal static class Migrations
         new(15, "switches", Switches),
         new(16, "declarations", Declarations),
         new(17, "job arguments", JobArguments),
+        new(18, "clean-ups", CleanUps),
     ];
 
     public static int Latest => All[^1].Version;
@@ -456,5 +457,23 @@ internal static class Migrations
         $"""
         ALTER TABLE {schema}.{JobSql.TableName}
             ADD COLUMN IF NOT EXISTS arguments text;
+        """;
+
+    /// <summary>
+    /// The latest clean-up of each application: when it ran, whether it finished, and how many rows of each kind it
+    /// deleted, so the monitor can show that old rows are going. One row per application, overwritten every hour.
+    /// Older instances neither write nor read it.
+    /// </summary>
+    private static string CleanUps(string schema) =>
+        $"""
+        CREATE TABLE IF NOT EXISTS {schema}.{JobSql.CleanUpsTableName} (
+            application        text        PRIMARY KEY,
+            ran_at             timestamptz NOT NULL,
+            succeeded          boolean     NOT NULL,
+            completed_deleted  integer     NOT NULL DEFAULT 0,
+            abandoned_deleted  integer     NOT NULL DEFAULT 0,
+            buckets_deleted    integer     NOT NULL DEFAULT 0,
+            failure            text
+        );
         """;
 }

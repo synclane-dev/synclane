@@ -519,6 +519,7 @@ The integration is done when all of these hold:
 - [ ] The existing tests pass, unchanged; the new unit tests and the end-to-end test pass.
 - [ ] The comparison returns no unexplained difference for 7 days in a row, side effects included.
 - [ ] `/health` is `Healthy`; no job is `abandoned` without a known cause.
+- [ ] `GetStorageAsync` (`GET /storage`) shows the application's latest clean-up succeeded within the hour.
 - [ ] The drills of the production trial behaved as expected.
 
 Then turn the old jobs off, keep their code for one more release in case you must turn them back on, and delete it in a later change.

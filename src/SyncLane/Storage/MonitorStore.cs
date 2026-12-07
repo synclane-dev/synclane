@@ -432,6 +432,64 @@ internal sealed class MonitorStore(NpgsqlDataSource dataSource, MonitorSql sql)
         return await command.ExecuteScalarAsync(cancellationToken) is int set ? set : 0;
     }
 
+    /// <summary>The schema's tables, each queue's oldest kept rows and the latest clean-ups, in one round trip.</summary>
+    public async Task<StorageReport> StorageAsync(CancellationToken cancellationToken)
+    {
+        await using var batch = dataSource.CreateBatch();
+        var tables = new NpgsqlBatchCommand(sql.StorageTables);
+        tables.Parameters.AddWithValue("schema", sql.Schema);
+        batch.BatchCommands.Add(tables);
+        batch.BatchCommands.Add(new NpgsqlBatchCommand(sql.StorageQueues));
+        batch.BatchCommands.Add(new NpgsqlBatchCommand(sql.StorageCleanUps));
+
+        await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
+        var tableRows = new List<TableStorage>();
+        // Sequential: reading rows of one data reader.
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            tableRows.Add(new TableStorage
+            {
+                Table = reader.GetString(0),
+                EstimatedRows = reader.GetInt64(1),
+                TotalBytes = reader.GetInt64(2),
+                DeadRows = reader.GetInt64(3),
+                LastVacuumAt = reader.IsDBNull(4) ? null : reader.GetFieldValue<DateTimeOffset>(4),
+            });
+        }
+
+        await reader.NextResultAsync(cancellationToken);
+        var queueRows = new List<QueueStorage>();
+        // Sequential: reading rows of one data reader.
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            queueRows.Add(new QueueStorage
+            {
+                Queue = reader.GetString(0),
+                OldestCompletedAt = reader.IsDBNull(1) ? null : reader.GetFieldValue<DateTimeOffset>(1),
+                OldestAbandonedAt = reader.IsDBNull(2) ? null : reader.GetFieldValue<DateTimeOffset>(2),
+            });
+        }
+
+        await reader.NextResultAsync(cancellationToken);
+        var runs = new List<CleanUpRun>();
+        // Sequential: reading rows of one data reader.
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            runs.Add(new CleanUpRun
+            {
+                Application = reader.GetString(0),
+                RanAt = reader.GetFieldValue<DateTimeOffset>(1),
+                Succeeded = reader.GetBoolean(2),
+                CompletedDeleted = reader.GetInt32(3),
+                AbandonedDeleted = reader.GetInt32(4),
+                BucketsDeleted = reader.GetInt32(5),
+                Failure = reader.IsDBNull(6) ? null : reader.GetString(6),
+            });
+        }
+
+        return new StorageReport { Tables = tableRows, Queues = queueRows, CleanUps = runs };
+    }
+
     /// <summary>The switches, and the applications and roles of instances alive since <paramref name="aliveSince"/>.</summary>
     public async Task<List<SwitchInfo>> SwitchesAsync(DateTimeOffset aliveSince, CancellationToken cancellationToken)
     {
