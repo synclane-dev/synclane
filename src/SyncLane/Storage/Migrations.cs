@@ -27,6 +27,7 @@ internal static class Migrations
         new(18, "clean-ups", CleanUps),
         new(19, "retention", Retention),
         new(20, "owners listed", OwnersListed),
+        new(21, "jobs vacuum", JobsVacuum),
     ];
 
     public static int Latest => All[^1].Version;
@@ -509,5 +510,25 @@ internal static class Migrations
         $"""
         ALTER TABLE {schema}.{JobSql.OwnersTableName}
             ADD COLUMN IF NOT EXISTS listed_at timestamptz;
+        """;
+
+    /// <summary>
+    /// Vacuums the jobs table after 2% of its rows have changed instead of PostgreSQL's 20%. Every job rewrites its row
+    /// several times, so on a large table the default lets hundreds of thousands of dead rows pile up between vacuums and
+    /// the table grows in steps. Set on this table only, as a storage parameter, and only when the table has no value of
+    /// its own: the server's settings and every other table keep theirs, and a value a DBA set is kept, even when the
+    /// whole script runs again. Changing it takes a lock that neither reads nor writes wait for.
+    /// </summary>
+    private static string JobsVacuum(string schema) =>
+        $"""
+        DO $$
+        BEGIN
+            IF NOT EXISTS (
+                SELECT 1 FROM pg_class, unnest(reloptions) AS option
+                WHERE pg_class.oid = '{schema}.{JobSql.TableName}'::regclass AND option LIKE 'autovacuum_vacuum_scale_factor=%') THEN
+                ALTER TABLE {schema}.{JobSql.TableName} SET (autovacuum_vacuum_scale_factor = 0.02);
+            END IF;
+        END
+        $$;
         """;
 }

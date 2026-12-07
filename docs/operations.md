@@ -162,6 +162,16 @@ await monitor.SetRetentionAsync("shop", keepCompletedJobs: TimeSpan.FromDays(2),
 
 To see it work, call `GetStorageAsync` (`GET /storage`): each table's size, estimated rows and dead rows, each queue's oldest completed and abandoned job still kept, and each application's latest clean-up with what it deleted. An oldest completed job far older than `KeepCompletedJobs`, or a clean-up that did not succeed, means old rows are not going; the health check says so after a day.
 
+A deleted or changed row leaves a dead row behind until PostgreSQL's autovacuum reclaims its space, and every job changes its row several times: when it is taken, at each page, when it ends. PostgreSQL vacuums a table once a fifth of it has changed, so on a table of millions of jobs dead rows pile up by the hundred thousand and the table grows in steps. Migration 21 lowers that share to 2% for `jobs` alone; other tables and the server's settings keep theirs. Measured with 2 million jobs and 300 new ones a second for 15 minutes, the table grew by 29.5 MB instead of 45.5 MB and dead rows peaked at 37,000 instead of 220,000, for about 0.2 ms more a statement.
+
+`DeadRows` that stays above a tenth of `EstimatedRows`, or a `LastVacuumAt` hours old on a busy table, means autovacuum does not keep up: usually a long-running transaction elsewhere in the database holds it back, or the server's autovacuum workers are busy with other tables. Vacuum makes room for new rows but does not give space back to the disk; a table that already grew shrinks only with `VACUUM FULL`, which blocks the table while it runs, or with `pg_repack`, which does not.
+
+A DBA who wants a different share sets it on the table. SyncLane sets the share only on a table that has none, so the value is kept through upgrades and when the schema script runs again:
+
+```sql
+ALTER TABLE synclane.jobs SET (autovacuum_vacuum_scale_factor = 0.05);
+```
+
 An abandoned recurring job does not pile up: the next period's job replaces it and reaches back over its window. An abandoned slice of history waits for `RequeueAsync`. An abandoned manual job, such as a delivery that kept failing, waits `KeepAbandonedJobs` for someone to requeue it, then goes: otherwise every delivery that ever failed would stay in the table with its body. In an ordered queue it holds its lane until someone skips it, so it is never deleted for them.
 
 `rate_buckets` holds one small row per budget and key, updated in place. The same clean-up deletes the rows of the budgets the application declares that nobody used for 30 days, such as those of accounts that left; a key that is used again starts with a full bucket at the budget's starting rate, as a new one does. A row a request is using is locked and skipped, so the clean-up never takes a bucket from under a request.
