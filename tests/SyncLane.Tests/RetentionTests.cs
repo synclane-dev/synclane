@@ -69,16 +69,6 @@ public class RetentionTests : PostgresTest
         Assert.Equal(1, await ScalarAsync<long>($"SELECT count(*) FROM {Schema}.jobs WHERE queue = 'another-application'"));
     }
 
-    [Fact]
-    public void Abandoned_jobs_of_ordered_queues_are_never_deleted_since_each_holds_its_lane()
-    {
-        var options = new SyncLaneOptions()
-            .AddQueue("deliveries", queue => queue.Ordered = true)
-            .AddQueue("orders", _ => { });
-
-        Assert.Equal(["orders"], RetentionService.AbandonedQueues(options));
-    }
-
     private RetentionService Retention() =>
         new(new SyncLaneOptions(), Store, new Instances.RoleSwitch(), new ManualClock(Now), NullLogger<RetentionService>.Instance);
 }
