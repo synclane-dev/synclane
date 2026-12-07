@@ -49,12 +49,28 @@ internal sealed class BudgetSql
             .Replace("@ceiling", $"({ceiling})", StringComparison.Ordinal);
 
         // A bucket nobody has used starts full, at its starting rate. Sent in the same batch as the statement after it,
-        // which sees the row.
+        // which sees the row. A row that exists is locked, not changed (DO UPDATE ... WHERE false locks every conflicting
+        // row): the clean-up of idle buckets skips locked rows, so it cannot delete the row between this and the next
+        // statement, which takes the same lock anyway.
         Seed =
             $"""
-            INSERT INTO {table} (budget, key, tokens, refilled_at, rate, updated_at)
+            INSERT INTO {table} AS b (budget, key, tokens, refilled_at, rate, updated_at)
             VALUES (@budget, @key, @burst, @now, @start_rate, @now)
-            ON CONFLICT (budget, key) DO NOTHING
+            ON CONFLICT (budget, key) DO UPDATE SET updated_at = b.updated_at WHERE false
+            """;
+
+        // A bucket nobody used for long is the same as one never used: the row is made again, full and at the starting
+        // rate, the next time a request needs it. Rows in use are locked and skipped. No index on updated_at: every
+        // request updates it, and the clean-up runs once an hour.
+        DeleteIdle =
+            $"""
+            DELETE FROM {table}
+            WHERE (budget, key) IN (
+                SELECT budget, key
+                FROM {table}
+                WHERE budget = ANY(@budgets) AND updated_at < @before
+                LIMIT @batch
+                FOR UPDATE SKIP LOCKED)
             """;
 
         // Refills the bucket up to now, then takes a token unless it is further away than @max_wait. A token that is
@@ -218,6 +234,8 @@ internal sealed class BudgetSql
     public string ReportLimit { get; }
 
     public string Seed { get; }
+
+    public string DeleteIdle { get; }
 
     /// <summary>
     /// What the API said is left, applied to the bucket. Tokens taken after the answered request (<c>@sequence</c>) have

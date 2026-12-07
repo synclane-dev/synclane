@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
 using SyncLane.Storage;
 using SyncLane.Tests.Support;
 
@@ -69,6 +70,80 @@ public class RetentionTests : PostgresTest
         Assert.Equal(1, await ScalarAsync<long>($"SELECT count(*) FROM {Schema}.jobs WHERE queue = 'another-application'"));
     }
 
+    [PostgresFact]
+    public async Task Rate_buckets_nobody_used_for_a_month_are_deleted_and_the_rest_stay()
+    {
+        await InsertBucketAsync("api", "idle-account", Now.AddDays(-45));
+        await InsertBucketAsync("api", "busy-account", Now.AddMinutes(-5));
+        await InsertBucketAsync("another-budget", "idle-elsewhere", Now.AddDays(-45));
+
+        var deleted = await Retention().CleanIdleBucketsAsync(["api"], CancellationToken.None);
+
+        Assert.Equal(1, deleted);
+        Assert.Equal(
+            ["another-budget/idle-elsewhere", "api/busy-account"],
+            await ColumnAsync($"SELECT budget || '/' || key FROM {Schema}.rate_buckets ORDER BY 1"));
+    }
+
+    [PostgresFact]
+    public async Task A_bucket_a_request_is_using_is_not_deleted_under_it()
+    {
+        await InsertBucketAsync("api", "returning-account", Now.AddDays(-45));
+        var sql = new BudgetSql(Schema);
+
+        await using (var connection = await Store.DataSource.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await using var seed = new NpgsqlCommand(sql.Seed, connection, transaction);
+            seed.Parameters.AddWithValue("budget", "api");
+            seed.Parameters.AddWithValue("key", "returning-account");
+            seed.Parameters.AddWithValue("burst", 10d);
+            seed.Parameters.AddWithValue("now", Now.UtcDateTime);
+            seed.Parameters.AddWithValue("start_rate", 1d);
+            await seed.ExecuteNonQueryAsync();
+
+            Assert.Equal(0, await Retention().CleanIdleBucketsAsync(["api"], CancellationToken.None));
+            await transaction.CommitAsync();
+        }
+
+        Assert.Equal(1, await Retention().CleanIdleBucketsAsync(["api"], CancellationToken.None));
+    }
+
+    [PostgresFact]
+    public async Task A_deleted_bucket_is_made_again_full_when_a_request_needs_it()
+    {
+        await InsertBucketAsync("api", "returning-account", Now.AddDays(-45));
+        await Retention().CleanIdleBucketsAsync(["api"], CancellationToken.None);
+
+        var reservation = await Budgets().ReserveAsync(
+            new BudgetDescription("api", 10, TimeSpan.FromSeconds(1), 10), "returning-account", Now, TimeSpan.FromSeconds(30), CancellationToken.None);
+
+        Assert.True(reservation.Granted);
+        Assert.Equal(TimeSpan.Zero, reservation.Wait);
+    }
+
+    private Task InsertBucketAsync(string budget, string key, DateTimeOffset usedAt) =>
+        ExecuteAsync(
+            $"""
+            INSERT INTO {Schema}.rate_buckets (budget, key, tokens, refilled_at, updated_at)
+            VALUES ('{budget}', '{key}', 10, '{usedAt:O}'::timestamptz, '{usedAt:O}'::timestamptz)
+            """);
+
+    private async Task<List<string>> ColumnAsync(string statement)
+    {
+        await using var command = Store.DataSource.CreateCommand(statement);
+        await using var reader = await command.ExecuteReaderAsync();
+        var values = new List<string>();
+
+        // Sequential: reading rows from one data reader.
+        while (await reader.ReadAsync())
+            values.Add(reader.GetString(0));
+
+        return values;
+    }
+
+    private BudgetStore Budgets() => new(Store.DataSource, new BudgetSql(Schema));
+
     private RetentionService Retention() =>
-        new(new SyncLaneOptions(), Store, new Instances.RoleSwitch(), new ManualClock(Now), NullLogger<RetentionService>.Instance);
+        new(new SyncLaneOptions(), Store, Budgets(), new Instances.RoleSwitch(), new ManualClock(Now), NullLogger<RetentionService>.Instance);
 }

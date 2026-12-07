@@ -5,16 +5,23 @@ namespace SyncLane.Storage;
 
 /// <summary>
 /// Deletes completed recurring and manual jobs older than <see cref="SyncLaneOptions.KeepCompletedJobs"/>, and manual jobs
-/// given up longer ago than <see cref="SyncLaneOptions.KeepAbandonedJobs"/>, while the planner is on: when it comes on,
-/// and then every hour. Only the declared queues are cleaned, so instances of other applications sharing the table keep
+/// given up longer ago than <see cref="SyncLaneOptions.KeepAbandonedJobs"/>, and rate buckets nobody used for
+/// <see cref="IdleBuckets"/>, while the planner is on: when it comes on, and then every hour. Only the declared queues are cleaned, so instances of other applications sharing the table keep
 /// their own rules. Batches are small and skip locked rows, so several instances can clean at once without waiting.
 /// </summary>
 internal sealed partial class RetentionService(
-    SyncLaneOptions options, JobStore store, Instances.RoleSwitch roles, TimeProvider time, ILogger<RetentionService> logger) : BackgroundService
+    SyncLaneOptions options, JobStore store, BudgetStore budgets, Instances.RoleSwitch roles, TimeProvider time, ILogger<RetentionService> logger)
+    : BackgroundService
 {
     internal static readonly TimeSpan Interval = TimeSpan.FromHours(1);
 
     internal const int BatchSize = 1000;
+
+    /// <summary>
+    /// How long a rate bucket may go unused before it is deleted. A request that needs it again makes it again, full and
+    /// at the budget's starting rate, as for a key never used: after a month, what it remembered says nothing about now.
+    /// </summary>
+    internal static readonly TimeSpan IdleBuckets = TimeSpan.FromDays(30);
 
     /// <summary>
     /// How long hourly counts and the operators' actions are kept. Both are small, so a year and more costs little, and an
@@ -24,11 +31,12 @@ internal sealed partial class RetentionService(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if ((options.KeepCompletedJobs is null && options.KeepAbandonedJobs is null) || options.Queues.Count == 0)
+        if (options.Queues.Count == 0)
             return;
 
         var queues = options.Queues.Select(queue => queue.Name).ToArray();
         var unordered = AbandonedQueues(options);
+        var budgetNames = options.DescribeBudgets().Select(budget => budget.Name).ToArray();
         try
         {
             // Sequential: a switch loop; clean-up runs while the planner is on and waits while it is off.
@@ -38,7 +46,7 @@ internal sealed partial class RetentionService(
                 using var cleaning = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, on);
                 try
                 {
-                    await CleanWhileOnAsync(queues, unordered, cleaning.Token);
+                    await CleanWhileOnAsync(queues, unordered, budgetNames, cleaning.Token);
                 }
                 catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
                 {
@@ -50,7 +58,7 @@ internal sealed partial class RetentionService(
         }
     }
 
-    private async Task CleanWhileOnAsync(string[] queues, string[] unordered, CancellationToken cleaning)
+    private async Task CleanWhileOnAsync(string[] queues, string[] unordered, string[] budgetNames, CancellationToken cleaning)
     {
         using var timer = new PeriodicTimer(Interval, time);
 
@@ -62,6 +70,9 @@ internal sealed partial class RetentionService(
 
             if (options.KeepAbandonedJobs is { } keepAbandoned && unordered.Length > 0)
                 await CleanAbandonedAsync(unordered, keepAbandoned, cleaning);
+
+            if (budgetNames.Length > 0)
+                await CleanIdleBucketsAsync(budgetNames, cleaning);
         }
         while (await timer.WaitForNextTickAsync(cleaning));
     }
@@ -134,6 +145,34 @@ internal sealed partial class RetentionService(
         return deleted;
     }
 
+    /// <summary>Deletes the buckets of the budgets named that nobody used for <see cref="IdleBuckets"/>. Returns how many.</summary>
+    internal async Task<int> CleanIdleBucketsAsync(IReadOnlyList<string> budgetNames, CancellationToken cancellationToken)
+    {
+        var deleted = 0;
+        try
+        {
+            var before = time.GetUtcNow() - IdleBuckets;
+            int batch;
+
+            // Sequential: the next batch is only needed when this one came back full.
+            do
+            {
+                batch = await budgets.DeleteIdleAsync(budgetNames, before, BatchSize, cancellationToken);
+                deleted += batch;
+            }
+            while (batch == BatchSize);
+
+            if (deleted > 0)
+                LogBucketsDeleted(deleted, IdleBuckets);
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            LogBucketsFailed(exception, deleted);
+        }
+
+        return deleted;
+    }
+
     [LoggerMessage(Level = LogLevel.Information, Message = "Deleted {Deleted} completed jobs older than {Keep}.")]
     private partial void LogDeleted(int deleted, TimeSpan keep);
 
@@ -145,4 +184,10 @@ internal sealed partial class RetentionService(
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Deleting old abandoned manual jobs stopped after {Deleted} and is tried again in an hour.")]
     private partial void LogAbandonedFailed(Exception exception, int deleted);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Deleted {Deleted} rate buckets nobody used for {Idle}; a request that needs one again starts it full.")]
+    private partial void LogBucketsDeleted(int deleted, TimeSpan idle);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Deleting idle rate buckets stopped after {Deleted} and is tried again in an hour.")]
+    private partial void LogBucketsFailed(Exception exception, int deleted);
 }

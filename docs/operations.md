@@ -156,7 +156,7 @@ Set `KeepCompletedJobs = null` or `KeepAbandonedJobs = null` to keep those jobs.
 
 An abandoned recurring job does not pile up: the next period's job replaces it and reaches back over its window. An abandoned slice of history waits for `RequeueAsync`. An abandoned manual job, such as a delivery that kept failing, waits `KeepAbandonedJobs` for someone to requeue it, then goes: otherwise every delivery that ever failed would stay in the table with its body. In an ordered queue it holds its lane until someone skips it, so it is never deleted for them.
 
-`rate_buckets` holds one small row per budget and key, updated in place. Rows of keys you no longer use can be deleted; a key that is used again starts with a full bucket.
+`rate_buckets` holds one small row per budget and key, updated in place. The same clean-up deletes the rows of the budgets the application declares that nobody used for 30 days, such as those of accounts that left; a key that is used again starts with a full bucket at the budget's starting rate, as a new one does. A row a request is using is locked and skipped, so the clean-up never takes a bucket from under a request.
 
 When an account only disconnects, call `CancelAsync` and stop returning it from your `IOwnerSource`. If it connects again, call `RequeueAsync` for it: its abandoned slices are still planned and come back with their cursors.
 
