@@ -35,17 +35,33 @@ internal sealed class MonitorSql
 
         // The queues come from the small tables that name them. Each oldest row is the first entry of an index:
         // jobs_finished for completed jobs, jobs_open for the abandoned ones, which are few.
+        // Owners count as missing only in queues an owner source plans, the ones with an owner it listed; a queue that
+        // only receives jobs by hand has no list to be missing from. An owner listed before listed_at existed counts from
+        // the migration that added it. owners holds one small row per owner, so reading it whole is cheap.
         StorageQueues =
             $"""
+            WITH planned AS (
+                SELECT DISTINCT queue FROM {owners} WHERE listed_at IS NOT NULL
+            ),
+            missing AS (
+                SELECT o.queue, count(*)::int AS missing
+                FROM {owners} AS o
+                JOIN planned USING (queue)
+                CROSS JOIN (SELECT applied_at FROM {schema}.{Migrations.TableName} WHERE version = 20) AS m
+                WHERE coalesce(o.listed_at, m.applied_at) < @missing_before
+                GROUP BY o.queue
+            )
             SELECT q.queue,
                    (SELECT completed_at FROM {jobs}
                     WHERE queue = q.queue AND status = 'completed' AND mode <> 'initial'
                     ORDER BY completed_at LIMIT 1),
                    (SELECT min(completed_at) FROM {jobs}
-                    WHERE queue = q.queue AND status = 'abandoned' AND mode = 'manual')
+                    WHERE queue = q.queue AND status = 'abandoned' AND mode = 'manual'),
+                   coalesce(missing.missing, 0)
             FROM (SELECT queue FROM {coverage}
                   UNION
                   SELECT unnest(queues) FROM {instances}) AS q
+            LEFT JOIN missing USING (queue)
             ORDER BY q.queue
             """;
 

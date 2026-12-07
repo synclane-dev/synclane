@@ -156,7 +156,7 @@ public class RetentionTests : PostgresTest
         var health = new Monitoring.HealthSignals();
 
         await Retention(health).CleanOnceAsync([Queue], [Queue], ["api"], CancellationToken.None);
-        var report = await new MonitorStore(Store.DataSource, new MonitorSql(Schema)).StorageAsync(CancellationToken.None);
+        var report = await new MonitorStore(Store.DataSource, new MonitorSql(Schema)).StorageAsync(Now, CancellationToken.None);
 
         var run = Assert.Single(report.CleanUps);
         Assert.Equal(("shop", Now, true, 1, 1, 1, (string?)null),
@@ -180,7 +180,7 @@ public class RetentionTests : PostgresTest
             """);
 
         await Retention().CleanOnceAsync([Queue], [Queue], [], CancellationToken.None);
-        var run = Assert.Single((await new MonitorStore(Store.DataSource, new MonitorSql(Schema)).StorageAsync(CancellationToken.None)).CleanUps);
+        var run = Assert.Single((await new MonitorStore(Store.DataSource, new MonitorSql(Schema)).StorageAsync(Now, CancellationToken.None)).CleanUps);
 
         Assert.Equal(["given-up"], (await JobsAsync()).Select(job => job.DedupKey));
         Assert.Equal((1, 0, (TimeSpan?)TimeSpan.FromDays(1), (TimeSpan?)TimeSpan.FromDays(30)),
@@ -203,7 +203,7 @@ public class RetentionTests : PostgresTest
             await ExecuteAsync($"ALTER TABLE {Schema}.jobs_gone RENAME TO jobs");
         }
 
-        var run = Assert.Single((await new MonitorStore(Store.DataSource, new MonitorSql(Schema)).StorageAsync(CancellationToken.None)).CleanUps);
+        var run = Assert.Single((await new MonitorStore(Store.DataSource, new MonitorSql(Schema)).StorageAsync(Now, CancellationToken.None)).CleanUps);
         Assert.Equal((false, 1, "PostgresException"), (run.Succeeded, run.BucketsDeleted, run.Failure));
         Assert.Equal(Now, health.CleanUpFailingSince);
     }

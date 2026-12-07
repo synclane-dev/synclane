@@ -26,6 +26,7 @@ internal static class Migrations
         new(17, "job arguments", JobArguments),
         new(18, "clean-ups", CleanUps),
         new(19, "retention", Retention),
+        new(20, "owners listed", OwnersListed),
     ];
 
     public static int Latest => All[^1].Version;
@@ -497,5 +498,16 @@ internal static class Migrations
         ALTER TABLE {schema}.{JobSql.CleanUpsTableName}
             ADD COLUMN IF NOT EXISTS keep_completed interval,
             ADD COLUMN IF NOT EXISTS keep_abandoned interval;
+        """;
+
+    /// <summary>
+    /// When a planning round last found each owner in its owner source, recorded at most once a day. An owner not listed
+    /// for long has most likely left; the monitor counts such owners per queue. Owners already in the table count from
+    /// this migration. Older instances do not write it, so their owners count as listed when this migration ran.
+    /// </summary>
+    private static string OwnersListed(string schema) =>
+        $"""
+        ALTER TABLE {schema}.{JobSql.OwnersTableName}
+            ADD COLUMN IF NOT EXISTS listed_at timestamptz;
         """;
 }

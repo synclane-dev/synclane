@@ -237,6 +237,15 @@ internal sealed class JobStore(NpgsqlDataSource dataSource, JobSql sql) : IAsync
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    /// <summary>How many owners of <paramref name="queue"/> its owner source has not listed since <paramref name="before"/>.</summary>
+    public async Task<int> MissingOwnersAsync(string queue, DateTimeOffset before, CancellationToken cancellationToken)
+    {
+        await using var command = dataSource.CreateCommand(sql.MissingOwners);
+        command.Parameters.AddWithValue("queue", queue);
+        command.Parameters.AddWithValue("before", before.ToUniversalTime());
+        return await command.ExecuteScalarAsync(cancellationToken) is int missing ? missing : 0;
+    }
+
     /// <summary>The periods an operator set for <paramref name="application"/>; nulls where none was set.</summary>
     public async Task<(TimeSpan? KeepCompleted, TimeSpan? KeepAbandoned)> RetentionAsync(string application, CancellationToken cancellationToken)
     {
