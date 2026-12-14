@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.ServerSentEvents;
 using System.Runtime.CompilerServices;
@@ -17,6 +18,10 @@ public static partial class SyncLaneEndpoints
 {
     private const string Producer = "SyncLane.AspNetCore";
 
+    // How often each application mapped the monitor. Keyed by its services, which every route builder of it shares,
+    // nested groups included, and weakly, so an application that stops is not kept in memory.
+    private static readonly ConditionalWeakTable<IServiceProvider, StrongBox<int>> Mappings = [];
+
     private static readonly string[] ForwardingHeaders = ["X-Forwarded-For", "X-Forwarded-Host", "X-Real-IP", "Forwarded"];
 
     // Fixed here rather than taken from the host: the same JSON whatever the host's settings, statuses as words.
@@ -34,6 +39,11 @@ public static partial class SyncLaneEndpoints
     /// came through a proxy does not count as one. Repairs need the <see cref="SyncLaneEndpointOptions.ActionHeader"/>
     /// header. Answers are never cached and never hold a job's cursor. Needs <c>AddSyncLane</c>.
     /// </para>
+    /// <para>
+    /// Call it again with another prefix to give some readers endpoints of their own, for example with
+    /// <see cref="SyncLaneEndpointOptions.ReadOnly"/> and a policy of their own. Endpoint names, which OpenAPI uses as
+    /// operation ids, start with <c>SyncLane_</c> in the first mapping, <c>SyncLane2_</c> in the second, and so on.
+    /// </para>
     /// </summary>
     public static RouteGroupBuilder MapSyncLane(
         this IEndpointRouteBuilder endpoints, string prefix = "/synclane", Action<SyncLaneEndpointOptions>? configure = null)
@@ -44,83 +54,91 @@ public static partial class SyncLaneEndpoints
         var options = new SyncLaneEndpointOptions();
         configure?.Invoke(options);
 
+        var names = NamesOf(endpoints);
         var group = endpoints.MapGroup(prefix).WithTags(options.Tag).ProducesProblem(StatusCodes.Status403Forbidden);
         group.AddEndpointFilter(LocalUnlessAuthorized);
 
         group.MapGet("/overview", GetOverviewAsync)
-            .Produces<IReadOnlyList<QueueOverview>>().WithName("SyncLane_Overview").WithSummary("One line per queue: open jobs by state, owners, instances and the last day.");
+            .Produces<IReadOnlyList<QueueOverview>>().WithName(names + "Overview").WithSummary("One line per queue: open jobs by state, owners, instances and the last day.");
         group.MapGet("/freshness", GetFreshnessAsync)
-            .Produces<PageOf<OwnerFreshness>>().ProducesProblem(StatusCodes.Status400BadRequest).WithName("SyncLane_Freshness").WithSummary("Owners ranked by how old their completed data is, with the job that explains it. Search finds owners by name or key.");
+            .Produces<PageOf<OwnerFreshness>>().ProducesProblem(StatusCodes.Status400BadRequest).WithName(names + "Freshness").WithSummary("Owners ranked by how old their completed data is, with the job that explains it. Search finds owners by name or key.");
         group.MapGet("/freshness/owners", GetFreshnessOwnersAsync)
-            .Produces<PageOf<OwnerFreshnessGroup>>().ProducesProblem(StatusCodes.Status400BadRequest).WithName("SyncLane_FreshnessOwners")
+            .Produces<PageOf<OwnerFreshnessGroup>>().ProducesProblem(StatusCodes.Status400BadRequest).WithName(names + "FreshnessOwners")
             .WithSummary("Owners of the given queues, stalest first, each with its freshness rows, so a page never cuts an owner in half. Show keeps only the stale, attention or paused rows.");
         group.MapGet("/problems", GetProblemsAsync)
-            .Produces<IReadOnlyList<ProblemGroup>>().WithName("SyncLane_Problems").WithSummary("Failing, deferred and abandoned jobs grouped by error code.");
+            .Produces<IReadOnlyList<ProblemGroup>>().WithName(names + "Problems").WithSummary("Failing, deferred and abandoned jobs grouped by error code.");
         group.MapGet("/budgets", GetBudgetsAsync)
-            .Produces<PageOf<BudgetState>>().ProducesProblem(StatusCodes.Status400BadRequest).WithName("SyncLane_Budgets").WithSummary("Each rate budget and key: learned rate, pause and last refusal. Search finds budgets by name or key; includeTotal counts them.");
+            .Produces<PageOf<BudgetState>>().ProducesProblem(StatusCodes.Status400BadRequest).WithName(names + "Budgets").WithSummary("Each rate budget and key: learned rate, pause and last refusal. Search finds budgets by name or key; includeTotal counts them.");
         group.MapGet("/instances", GetInstancesAsync)
-            .Produces<IReadOnlyList<InstanceInfo>>().WithName("SyncLane_Instances").WithSummary("Every process of every application on the schema: alive, stopped, or gone without stopping.");
+            .Produces<IReadOnlyList<InstanceInfo>>().WithName(names + "Instances").WithSummary("Every process of every application on the schema: alive, stopped, or gone without stopping.");
         group.MapGet("/volume", GetVolumeAsync)
-            .Produces<IReadOnlyList<VolumeBucket>>().WithName("SyncLane_Volume").WithSummary("Completed jobs, records, failures and give-ups per hour or day.");
+            .Produces<IReadOnlyList<VolumeBucket>>().WithName(names + "Volume").WithSummary("Completed jobs, records, failures and give-ups per hour or day.");
         group.MapGet("/jobs", GetJobsAsync)
-            .Produces<PageOf<JobView>>().ProducesProblem(StatusCodes.Status400BadRequest).WithName("SyncLane_Jobs").WithSummary("Jobs by queue, owner, status, type or a search of owner names and keys, newest first. Cursors of jobs are never shown.");
+            .Produces<PageOf<JobView>>().ProducesProblem(StatusCodes.Status400BadRequest).WithName(names + "Jobs").WithSummary("Jobs by queue, owner, status, type or a search of owner names and keys, newest first. Cursors of jobs are never shown.");
         group.MapGet("/jobs/owners", GetJobOwnersAsync)
-            .Produces<PageOf<JobOwnerSummary>>().ProducesProblem(StatusCodes.Status400BadRequest).WithName("SyncLane_JobOwners")
+            .Produces<PageOf<JobOwnerSummary>>().ProducesProblem(StatusCodes.Status400BadRequest).WithName(names + "JobOwners")
             .WithSummary("Each owner's jobs counted by status across the queues that share owner keys, newest job first. Search finds owners by name or key.");
         group.MapGet("/pauses", GetPausesAsync)
-            .Produces<IReadOnlyList<PauseInfo>>().WithName("SyncLane_Pauses").WithSummary("The pauses in force: who paused what, why, and until when.");
+            .Produces<IReadOnlyList<PauseInfo>>().WithName(names + "Pauses").WithSummary("The pauses in force: who paused what, why, and until when.");
         group.MapGet("/budget-limits", GetBudgetLimitsAsync)
-            .Produces<IReadOnlyList<BudgetLimitInfo>>().WithName("SyncLane_BudgetLimits").WithSummary("Temporary limits on rate budgets: who set what, why, and until when.");
+            .Produces<IReadOnlyList<BudgetLimitInfo>>().WithName(names + "BudgetLimits").WithSummary("Temporary limits on rate budgets: who set what, why, and until when.");
         group.MapGet("/switches", GetSwitchesAsync)
-            .Produces<IReadOnlyList<SwitchInfo>>().WithName("SyncLane_Switches")
+            .Produces<IReadOnlyList<SwitchInfo>>().WithName(names + "Switches")
             .WithSummary("Each application and role: its switch, and how many of its live instances run workers and the planner.");
         group.MapGet("/storage", GetStorageAsync)
-            .Produces<StorageReport>().WithName("SyncLane_Storage")
+            .Produces<StorageReport>().WithName(names + "Storage")
             .WithSummary("How much room the tables take, the oldest rows each queue keeps, and each application's latest clean-up.");
         group.MapGet("/actions", GetActionsAsync)
             .Produces<PageOf<OperatorAction>>().ProducesProblem(StatusCodes.Status400BadRequest)
-            .WithName("SyncLane_Actions").WithSummary("What operators did, newest first, with who did it and why. Search finds text in any of it; includeTotal counts every match.");
+            .WithName(names + "Actions").WithSummary("What operators did, newest first, with who did it and why. Search finds text in any of it; includeTotal counts every match.");
         group.MapGet("/stream", Stream)
-            .Produces(StatusCodes.Status200OK, contentType: "text/event-stream").WithName("SyncLane_Stream").WithSummary("Server-sent events: 'ready' once connected, then one 'job' event per created job or status change, from every instance.");
+            .Produces(StatusCodes.Status200OK, contentType: "text/event-stream").WithName(names + "Stream").WithSummary("Server-sent events: 'ready' once connected, then one 'job' event per created job or status change, from every instance.");
 
         if (!options.ReadOnly)
         {
             var repairs = group.MapGroup("").AddEndpointFilter(RequireActionHeader).ProducesProblem(StatusCodes.Status400BadRequest);
             repairs.MapPost("/jobs/{id:long}/requeue", RequeueJobAsync)
-                .Produces<int>().ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict).WithName("SyncLane_RequeueJob").WithSummary("Fresh attempts for one failed, deferred or abandoned job.");
+                .Produces<int>().ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict).WithName(names + "RequeueJob").WithSummary("Fresh attempts for one failed, deferred or abandoned job.");
             repairs.MapPost("/jobs/{id:long}/skip", SkipJobAsync)
-                .Produces<int>().ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict).WithName("SyncLane_SkipJob").WithSummary("Takes one job that is not running out of line for good, so an ordered lane goes on.");
+                .Produces<int>().ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict).WithName(names + "SkipJob").WithSummary("Takes one job that is not running out of line for good, so an ordered lane goes on.");
             repairs.MapPost("/jobs/{id:long}/restart", RestartJobAsync)
-                .Produces<int>().ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict).WithName("SyncLane_RestartJob").WithSummary("Runs one job that is not running again from its first page.");
+                .Produces<int>().ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict).WithName(names + "RestartJob").WithSummary("Runs one job that is not running again from its first page.");
             repairs.MapPost("/requeue-by-code", RequeueByCodeAsync)
-                .Produces<int>().WithName("SyncLane_RequeueByCode").WithSummary("Fresh attempts for every failing job of a queue with one error code.");
+                .Produces<int>().WithName(names + "RequeueByCode").WithSummary("Fresh attempts for every failing job of a queue with one error code.");
             repairs.MapPost("/pause", PauseAsync)
                 .Produces<int>().ProducesProblem(StatusCodes.Status400BadRequest)
-                .WithName("SyncLane_Pause").WithSummary("Emergency stop of a queue, or one owner on it: running jobs are cut and handed back.");
+                .WithName(names + "Pause").WithSummary("Emergency stop of a queue, or one owner on it: running jobs are cut and handed back.");
             repairs.MapPost("/resume", ResumeAsync)
-                .Produces<int>().WithName("SyncLane_Resume").WithSummary("Lifts the pause of a queue, or one owner on it.");
+                .Produces<int>().WithName(names + "Resume").WithSummary("Lifts the pause of a queue, or one owner on it.");
             repairs.MapPost("/budgets/limit", LimitBudgetAsync)
                 .Produces<int>().ProducesProblem(StatusCodes.Status400BadRequest)
-                .WithName("SyncLane_LimitBudget").WithSummary("Lowers a rate budget, or one key of it, for a while. It never raises one.");
+                .WithName(names + "LimitBudget").WithSummary("Lowers a rate budget, or one key of it, for a while. It never raises one.");
             repairs.MapPost("/budgets/clear-limit", ClearBudgetLimitAsync)
-                .Produces<int>().WithName("SyncLane_ClearBudgetLimit").WithSummary("Lifts a temporary limit on a rate budget.");
+                .Produces<int>().WithName(names + "ClearBudgetLimit").WithSummary("Lifts a temporary limit on a rate budget.");
             repairs.MapPost("/prioritize", PrioritizeOwnerAsync)
-                .Produces<int>().WithName("SyncLane_PrioritizeOwner").WithSummary("Moves an owner's waiting jobs ahead of every other owner's.");
+                .Produces<int>().WithName(names + "PrioritizeOwner").WithSummary("Moves an owner's waiting jobs ahead of every other owner's.");
             repairs.MapPost("/switch", SetSwitchAsync)
-                .Produces<int>().ProducesProblem(StatusCodes.Status400BadRequest).WithName("SyncLane_SetSwitch")
+                .Produces<int>().ProducesProblem(StatusCodes.Status400BadRequest).WithName(names + "SetSwitch")
                 .WithSummary("Turns an application's workers and planner on or off, per role, without a deploy; leave one out to follow its settings.");
             repairs.MapPost("/retention", SetRetentionAsync)
-                .Produces<int>().ProducesProblem(StatusCodes.Status400BadRequest).WithName("SyncLane_SetRetention")
+                .Produces<int>().ProducesProblem(StatusCodes.Status400BadRequest).WithName(names + "SetRetention")
                 .WithSummary("Sets how long an application's clean-up keeps completed and abandoned jobs (completed, abandoned as d.hh:mm:ss), without a deploy; leave one out to follow its settings.");
             repairs.MapPost("/switch/listen", SetListeningAsync)
-                .Produces<int>().ProducesProblem(StatusCodes.Status400BadRequest).WithName("SyncLane_SetListening")
+                .Produces<int>().ProducesProblem(StatusCodes.Status400BadRequest).WithName(names + "SetListening")
                 .WithSummary("Turns listening for job changes on or off for an application's instances of one role; leave it out to follow its settings.");
             repairs.MapPost("/sync-now", SyncNowAsync)
-                .Produces<long>().WithName("SyncLane_SyncNow")
+                .Produces<long>().WithName(names + "SyncNow")
                 .WithSummary("Fetches an owner's new data now, for example on a webhook; a burst of calls is one fetch.");
         }
 
         return group;
+    }
+
+    /// <summary>What this mapping's endpoint names start with: names must be unique in the application, or it answers nothing.</summary>
+    private static string NamesOf(IEndpointRouteBuilder endpoints)
+    {
+        var mapping = Interlocked.Increment(ref Mappings.GetOrCreateValue(endpoints.ServiceProvider).Value);
+        return mapping == 1 ? "SyncLane_" : string.Create(CultureInfo.InvariantCulture, $"SyncLane{mapping}_");
     }
 
     private static async Task<IResult> GetOverviewAsync(ISyncLaneMonitor monitor, CancellationToken cancellationToken) =>
@@ -216,21 +234,21 @@ public static partial class SyncLaneEndpoints
     private static async Task<IResult> RequeueJobAsync(long id, ISyncLaneMonitor monitor, HttpContext http, ILoggerFactory loggers)
     {
         var result = await monitor.RequeueJobAsync(id, Who(http), http.RequestAborted);
-        LogRepair(loggers.CreateLogger(Producer), Who(http), "requeued job", id.ToString(System.Globalization.CultureInfo.InvariantCulture), result.Succeeded);
+        LogRepair(loggers.CreateLogger(Producer), Who(http), "requeued job", id.ToString(CultureInfo.InvariantCulture), result.Succeeded);
         return Answer(result);
     }
 
     private static async Task<IResult> SkipJobAsync(long id, string reason, ISyncLaneMonitor monitor, HttpContext http, ILoggerFactory loggers)
     {
         var result = await monitor.SkipJobAsync(id, reason, Who(http), http.RequestAborted);
-        LogRepair(loggers.CreateLogger(Producer), Who(http), "skipped job", id.ToString(System.Globalization.CultureInfo.InvariantCulture), result.Succeeded);
+        LogRepair(loggers.CreateLogger(Producer), Who(http), "skipped job", id.ToString(CultureInfo.InvariantCulture), result.Succeeded);
         return Answer(result);
     }
 
     private static async Task<IResult> RestartJobAsync(long id, ISyncLaneMonitor monitor, HttpContext http, ILoggerFactory loggers)
     {
         var result = await monitor.RestartJobAsync(id, Who(http), http.RequestAborted);
-        LogRepair(loggers.CreateLogger(Producer), Who(http), "restarted job", id.ToString(System.Globalization.CultureInfo.InvariantCulture), result.Succeeded);
+        LogRepair(loggers.CreateLogger(Producer), Who(http), "restarted job", id.ToString(CultureInfo.InvariantCulture), result.Succeeded);
         return Answer(result);
     }
 

@@ -61,6 +61,12 @@ Over HTTP, `SyncLane.AspNetCore` maps all of it in one line, with the stream as 
 app.MapSyncLane("/synclane").RequireAuthorization("ops");
 ```
 
+Map it again under another prefix when some readers should only look, such as a wall screen or a script. The second mapping has no endpoint that changes anything, and a policy of its own, so its credential cannot repair or stop a thing wherever it ends up:
+
+```csharp
+app.MapSyncLane("/synclane/read", options => options.ReadOnly = true).RequireAuthorization("ops-read");
+```
+
 See [the package's readme](../src/SyncLane.AspNetCore/README.md) for the routes.
 
 `SetSwitchAsync(application, role, runWorkers, runPlanner, reason)` turns an application's workers and planner on or off without a deploy, and `SetListeningAsync(application, role, listen, reason)` its listening connections ([Switching an application on and off](operations.md#switching-an-application-on-and-off)). It also has an emergency stop, `PauseAsync(queue, owner?, reason)`, which cuts what runs on every instance and takes nothing more until `ResumeAsync`, and the repairs the answers call for: `RequeueJobAsync(id)`, `RestartJobAsync(id)` to fetch a window again, `RequeueByCodeAsync(queue, code)` after fixing what a problem group shows, `PrioritizeOwnerAsync(queue, owner)` for an account that should load first, and `SyncNowAsync(queue, owner, type)` when the other side announces a change, for example with a webhook: it fetches from where the owner's data reaches to now, at high priority, and a burst of calls is one fetch. `LimitBudgetAsync` lowers a rate budget for a while. Every action is logged with who did it and why, and `GetActionsAsync(query)` lists the log newest first: `Search` finds text in the action, queue, owner, target, reason or who did it (ignoring case, 1 to 100 characters), and `IncludeTotal` also counts every match, so a screen can show "page 2 of 7" (`total` over HTTP, with `includeTotal=true`). See [docs/operations.md](operations.md#changing).

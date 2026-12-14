@@ -379,7 +379,7 @@ A worker without an HTTP port reports through its telemetry and its row in `sync
 app.MapSyncLane("/synclane").RequireAuthorization("ops");
 ```
 
-It answers only requests from the same machine until it requires authorization. Require it before anything else: the switches stop and start every application on the schema, not only this one. Every action (pause, requeue, skip, sync now) is logged with who and why. The routes are in [the package's readme](../src/SyncLane.AspNetCore/README.md); in code, inject `ISyncLaneMonitor` ([Watching it run](monitoring.md)). A screen of the project's own reads these calls, never SyncLane's tables with SQL of its own, which a SyncLane upgrade may change: each owner's jobs by status, for example, are `GetJobOwnersAsync` (`GET /synclane/jobs/owners?queues=shop.stores`).
+It answers only requests from the same machine until it requires authorization. Require it before anything else: the switches stop and start every application on the schema, not only this one. Every action (pause, requeue, skip, sync now) is logged with who and why. Readers who should only look, such as a wall screen or a script, get a second, read-only mapping with a policy of its own ([Watching it run](monitoring.md)). The routes are in [the package's readme](../src/SyncLane.AspNetCore/README.md); in code, inject `ISyncLaneMonitor` ([Watching it run](monitoring.md)). A screen of the project's own reads these calls, never SyncLane's tables with SQL of its own, which a SyncLane upgrade may change: each owner's jobs by status, for example, are `GetJobOwnersAsync` (`GET /synclane/jobs/owners?queues=shop.stores`).
 
 **Done when** `GET /synclane/overview` returns the queue with an authorized user, and is refused without one.
 
@@ -3367,6 +3367,12 @@ Over HTTP, `SyncLane.AspNetCore` maps all of it in one line, with the stream as 
 app.MapSyncLane("/synclane").RequireAuthorization("ops");
 ```
 
+Map it again under another prefix when some readers should only look, such as a wall screen or a script. The second mapping has no endpoint that changes anything, and a policy of its own, so its credential cannot repair or stop a thing wherever it ends up:
+
+```csharp
+app.MapSyncLane("/synclane/read", options => options.ReadOnly = true).RequireAuthorization("ops-read");
+```
+
 See [the package's readme](../src/SyncLane.AspNetCore/README.md) for the routes.
 
 `SetSwitchAsync(application, role, runWorkers, runPlanner, reason)` turns an application's workers and planner on or off without a deploy, and `SetListeningAsync(application, role, listen, reason)` its listening connections ([Switching an application on and off](operations.md#switching-an-application-on-and-off)). It also has an emergency stop, `PauseAsync(queue, owner?, reason)`, which cuts what runs on every instance and takes nothing more until `ResumeAsync`, and the repairs the answers call for: `RequeueJobAsync(id)`, `RestartJobAsync(id)` to fetch a window again, `RequeueByCodeAsync(queue, code)` after fixing what a problem group shows, `PrioritizeOwnerAsync(queue, owner)` for an account that should load first, and `SyncNowAsync(queue, owner, type)` when the other side announces a change, for example with a webhook: it fetches from where the owner's data reaches to now, at high priority, and a burst of calls is one fetch. `LimitBudgetAsync` lowers a rate budget for a while. Every action is logged with who did it and why, and `GetActionsAsync(query)` lists the log newest first: `Search` finds text in the action, queue, owner, target, reason or who did it (ignoring case, 1 to 100 characters), and `IncludeTotal` also counts every match, so a screen can show "page 2 of 7" (`total` over HTTP, with `includeTotal=true`). See [docs/operations.md](operations.md#changing).
@@ -3444,6 +3450,7 @@ app.MapSyncLane("/synclane").RequireAuthorization("ops");
 Safe by default:
 - Until the group requires authorization, the endpoints answer only requests from the same machine. A request that came through a proxy (`X-Forwarded-For` and the like) does not count as local.
 - Repairs need the header `X-SyncLane-Action`, which a page on another site cannot send. `MapSyncLane(configure: o => o.ReadOnly = true)` leaves them out.
+- Readers who should only look get a mapping of their own: call `MapSyncLane` again with another prefix, `ReadOnly` and its own policy. Endpoint names (OpenAPI's operation ids) start with `SyncLane_` in the first mapping and `SyncLane2_` in the second, so keep the order of the calls if you generate clients from them.
 - Answers are never cached and never hold a job's cursor, which can contain the other side's token.
 - Each pause, budget limit and repair is written to the actions log with the signed-in user who asked for it.
 

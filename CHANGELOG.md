@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Fixed
+
+- `MapSyncLane` can be called more than once, for example a second time with `ReadOnly` and a policy of its own for readers who should only look. Before, the second call made every request of the application fail with "Duplicate endpoint name". The first mapping keeps its endpoint names (`SyncLane_Overview`); the second one's start with `SyncLane2_`. See [Watching it run](docs/monitoring.md).
+
 ## [0.13.0] - 2026-12-07
 
 The jobs table now keeps itself small over years of running, without touching a job that is still to run: what is deleted, and when, is visible in the monitor and can be changed there without a deploy. Upgrading applies migrations 18 to 21 at start-up; with `CreateSchema` off, add the script again in a new migration of your own.
