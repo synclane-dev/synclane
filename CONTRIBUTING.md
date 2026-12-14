@@ -55,7 +55,7 @@ A pull request is merged when all of these pass:
 | Check | What it does |
 | --- | --- |
 | PostgreSQL 14 to 18 | Builds and runs every test against each supported PostgreSQL. |
-| Unit tests on Windows and macOS | Builds and runs the tests that need no database. |
+| Unit tests on Windows | Builds and runs the tests that need no database. The same tests run on macOS after a merge and every week, in a workflow of their own. |
 | Packages | Packs the four packages, fails on a dependency with a known vulnerability, and checks that every library the `SyncLane.Cli` tool carries is listed in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt). |
 | Signed off (DCO) | Every commit has a `Signed-off-by:` line with its author's email. |
 | CodeQL | Looks for security problems in the code. |
