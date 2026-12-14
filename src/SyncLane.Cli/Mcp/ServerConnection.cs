@@ -19,20 +19,24 @@ internal sealed class ServerConnection : IDisposable
     /// <summary>Far more than a page of the monitor, and little enough for an assistant's machine.</summary>
     public const int MaxAnswerBytes = 2 * 1024 * 1024;
 
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-
+    private readonly JsonSerializerOptions _json;
     private readonly HttpClient _http;
     private readonly Uri _address;
     private readonly AuthenticationHeaderValue? _authorization;
 
-    private ServerConnection(HttpClient http, Uri address, AuthenticationHeaderValue? authorization)
+    private ServerConnection(HttpClient http, Uri address, AuthenticationHeaderValue? authorization, Shown shown)
     {
+        Shown = shown;
+        _json = AnswerJson.Options(shown);
         _http = http;
         _address = address;
         _authorization = authorization;
     }
 
-    public static SyncResult<ServerConnection> Create(CliHost host, string address)
+    /// <summary>What the answers keep beyond keys, codes, counts and times.</summary>
+    public Shown Shown { get; }
+
+    public static SyncResult<ServerConnection> Create(CliHost host, string address, Shown shown = Shown.Nothing)
     {
         ArgumentNullException.ThrowIfNull(host);
         ArgumentNullException.ThrowIfNull(address);
@@ -47,7 +51,7 @@ internal sealed class ServerConnection : IDisposable
             return SyncResult<ServerConnection>.Failure(CliErrors.ServerTokenInvalid(TokenVariable));
 
         return SyncResult<ServerConnection>.Success(new ServerConnection(
-            host.ServerClient(MaxAnswerBytes), uri, token is { Length: > 0 } ? new AuthenticationHeaderValue("Bearer", token) : null));
+            host.ServerClient(MaxAnswerBytes), uri, token is { Length: > 0 } ? new AuthenticationHeaderValue("Bearer", token) : null, shown));
     }
 
     /// <summary>
@@ -77,7 +81,7 @@ internal sealed class ServerConnection : IDisposable
                 return SyncResult<T>.Failure(refusal);
 
             await using var body = await response.Content.ReadAsStreamAsync(cancellationToken);
-            return await JsonSerializer.DeserializeAsync<T>(body, Json, cancellationToken) is { } answer
+            return await JsonSerializer.DeserializeAsync<T>(body, _json, cancellationToken) is { } answer
                 ? SyncResult<T>.Success(answer)
                 : SyncResult<T>.Failure(CliErrors.ServerNotSyncLane());
         }

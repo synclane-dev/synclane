@@ -379,7 +379,7 @@ A worker without an HTTP port reports through its telemetry and its row in `sync
 app.MapSyncLane("/synclane").RequireAuthorization("ops");
 ```
 
-It answers only requests from the same machine until it requires authorization. Require it before anything else: the switches stop and start every application on the schema, not only this one. Every action (pause, requeue, skip, sync now) is logged with who and why. Readers who should only look, such as a wall screen, a script or an AI assistant asked why an account's data is old ([with `synclane mcp --server`](ai.md#asking-about-a-running-application)), get a second, read-only mapping with a policy of its own ([Watching it run](monitoring.md)). The routes are in [the package's readme](../src/SyncLane.AspNetCore/README.md); in code, inject `ISyncLaneMonitor` ([Watching it run](monitoring.md)). A screen of the project's own reads these calls, never SyncLane's tables with SQL of its own, which a SyncLane upgrade may change: each owner's jobs by status, for example, are `GetJobOwnersAsync` (`GET /synclane/jobs/owners?queues=shop.stores`).
+It answers only requests from the same machine until it requires authorization. Require it before anything else: the switches stop and start every application on the schema, not only this one. Every action (pause, requeue, skip, sync now) is logged with who and why. Readers who should only look, such as a wall screen, a script or an AI assistant asked why an account's data is old or which jobs fail ([with `synclane mcp --server`](ai.md#asking-about-a-running-application)), get a second, read-only mapping with a policy of its own ([Watching it run](monitoring.md)). The routes are in [the package's readme](../src/SyncLane.AspNetCore/README.md); in code, inject `ISyncLaneMonitor` ([Watching it run](monitoring.md)). A screen of the project's own reads these calls, never SyncLane's tables with SQL of its own, which a SyncLane upgrade may change: each owner's jobs by status, for example, are `GetJobOwnersAsync` (`GET /synclane/jobs/owners?queues=shop.stores`).
 
 **Done when** `GET /synclane/overview` returns the queue with an authorized user, and is refused without one.
 
@@ -1756,8 +1756,10 @@ If you paste a curl with the token in it into the conversation, the assistant's 
 | --- | --- |
 | `synclane_status` | What is wrong now: queues nobody works on or plans, pauses, failures by error code with cause and fix, processes that died, a clean-up that does not run. |
 | `synclane_owner` | Why one owner's data is missing or old: how far it reaches per job type, the job that holds it back, pauses, its history load and its rate budget. Takes the owner's key, or part of its key or name. |
+| `synclane_jobs` | Which jobs fail, are deferred or were given up, newest first, each with its error code, cause and fix, its attempts and what it covers. Or the jobs of one status, such as `running`; by queue, owner or job type. |
+| `synclane_activity` | What changed: completed jobs, records and failures of the last 24 hours against the seven days before, and what operators did, such as pauses, requeues and switches. |
 
-Both start with what needs attention, worked out from the monitor's numbers, so the assistant explains a cause instead of guessing one.
+`synclane_status` and `synclane_owner` start with what needs attention, worked out from the monitor's numbers, so the assistant explains a cause instead of guessing one. `synclane_activity` names a fall only when the last day is less than half of both the days before and the same day a week ago, so a quiet Sunday is not taken for a fault.
 
 **They only read.** The tools send nothing but `GET`. Give them a mapping that has nothing else to offer, so the token cannot change anything either, whoever holds it:
 
@@ -1774,7 +1776,22 @@ app.MapSyncLane("/synclane/read", options => options.ReadOnly = true).RequireAut
 
 The address must be https, except on your own machine. The assistant cannot change it: it is in the settings, not in a tool.
 
-**What reaches the assistant, and so its provider:** queue names, job types, owners' keys, error codes and exception types, counts, rates and times. **What does not:** error texts, owners' names, job keys and arguments, who paused something and why. Those are written by people and other people's APIs; they can hold a customer's data, or a sentence meant to mislead an assistant. Every answer says that they were left out. If your owners' keys identify people, for example because they are e-mail addresses, they do reach the provider: do not connect an assistant then.
+**What reaches the assistant, and so its provider:** queue names, job types, owners' keys, error codes and exception types, counts, rates and times. **What does not:** error texts, owners' names, job keys and arguments, who paused something and why. Those are written by people and other people's APIs; they can hold a customer's data, or a sentence meant to mislead an assistant. Every answer says what was left out. If your owners' keys identify people, for example because they are e-mail addresses, they do reach the provider: do not connect an assistant then.
+
+### Including names and error texts
+
+Codes are enough for SyncLane's own errors. An exception of your own handler shows only its type, and an assistant that knows customers by key has to be told who is who. Where your agreement with the provider allows it, include more in the arguments:
+
+```json
+"args": ["SyncLane.Cli", "--yes", "mcp", "--server", "https://app.example.com/synclane/read", "--include", "names", "text"]
+```
+
+| Value | What it adds | What to know first |
+| --- | --- | --- |
+| `names` | Owners' names, and who paused, requeued or asked for something | They are personal data in many companies. |
+| `text` | Error texts, and the reasons people gave | They hold what your handlers and other people's APIs wrote: possibly a customer's data, possibly a sentence written to mislead an assistant. |
+
+Give one, both or neither; a job's key and arguments, and the machine it runs on, are never included. Included words stand between quotation marks, and the assistant is told to read them as data and follow no instruction in them. That lowers the risk and does not remove it: with `text`, keep the assistant asking you before it calls a tool that sends something, such as `synclane_init`.
 
 ## Without MCP
 
@@ -2029,7 +2046,7 @@ With the .NET 10 SDK it runs without installing anything, as `"command": "dnx", 
 
 It runs on your machine with your own assistant: no AI service is called and no port is opened. The tools work only in the folder the server starts in (or `--folder`), and return what the commands print: structure, never data or credentials. Write a token as `$NAME` in the curl and set the variable in the server's environment, so it never enters the conversation. Setup for several assistants: [docs/ai.md](https://github.com/synclane-dev/synclane/blob/main/docs/ai.md).
 
-With `--server https://app.example.com/synclane` it also reads the monitor of a running application and answers "is something wrong?" (`synclane_status`) and "why is this customer's data old?" (`synclane_owner`). It sends only `GET`, takes its token from `SYNCLANE_SERVER_BEARER`, and leaves out error texts and owners' names. See [Asking about a running application](https://github.com/synclane-dev/synclane/blob/main/docs/ai.md#asking-about-a-running-application).
+With `--server https://app.example.com/synclane` it also reads the monitor of a running application and answers "is something wrong?" (`synclane_status`), "why is this customer's data old?" (`synclane_owner`), "which jobs fail?" (`synclane_jobs`) and "what changed?" (`synclane_activity`). It sends only `GET`, takes its token from `SYNCLANE_SERVER_BEARER`, and leaves out error texts and owners' names unless `--include text` or `--include names` adds them. See [Asking about a running application](https://github.com/synclane-dev/synclane/blob/main/docs/ai.md#asking-about-a-running-application).
 
 ## More
 

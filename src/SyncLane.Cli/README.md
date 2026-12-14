@@ -52,7 +52,7 @@ With the .NET 10 SDK it runs without installing anything, as `"command": "dnx", 
 
 It runs on your machine with your own assistant: no AI service is called and no port is opened. The tools work only in the folder the server starts in (or `--folder`), and return what the commands print: structure, never data or credentials. Write a token as `$NAME` in the curl and set the variable in the server's environment, so it never enters the conversation. Setup for several assistants: [docs/ai.md](https://github.com/synclane-dev/synclane/blob/main/docs/ai.md).
 
-With `--server https://app.example.com/synclane` it also reads the monitor of a running application and answers "is something wrong?" (`synclane_status`) and "why is this customer's data old?" (`synclane_owner`). It sends only `GET`, takes its token from `SYNCLANE_SERVER_BEARER`, and leaves out error texts and owners' names. See [Asking about a running application](https://github.com/synclane-dev/synclane/blob/main/docs/ai.md#asking-about-a-running-application).
+With `--server https://app.example.com/synclane` it also reads the monitor of a running application and answers "is something wrong?" (`synclane_status`), "why is this customer's data old?" (`synclane_owner`), "which jobs fail?" (`synclane_jobs`) and "what changed?" (`synclane_activity`). It sends only `GET`, takes its token from `SYNCLANE_SERVER_BEARER`, and leaves out error texts and owners' names unless `--include text` or `--include names` adds them. See [Asking about a running application](https://github.com/synclane-dev/synclane/blob/main/docs/ai.md#asking-about-a-running-application).
 
 ## More
 

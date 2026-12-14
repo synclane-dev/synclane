@@ -6,7 +6,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Added
 
-- An AI assistant can ask a running application what is wrong: `synclane mcp --server https://app.example.com/synclane` adds `synclane_status` and `synclane_owner`, which read the monitor `MapSyncLane` maps and start with the causes its numbers prove. They send only `GET`, take their token from `SYNCLANE_SERVER_BEARER`, and return codes, counts, keys and times, never error texts or owners' names. The application needs no new package. New codes `SL6015` to `SL6019`. See [Asking about a running application](docs/ai.md#asking-about-a-running-application) and D84.
+- An AI assistant can ask a running application what is wrong: `synclane mcp --server https://app.example.com/synclane` adds four tools that read the monitor `MapSyncLane` maps: `synclane_status` and `synclane_owner` start with the causes its numbers prove, `synclane_jobs` lists the jobs that fail, and `synclane_activity` compares the last day with the week before and lists what operators did. They send only `GET`, take their token from `SYNCLANE_SERVER_BEARER`, and return codes, counts, keys and times; error texts and owners' names only with `--include text` and `--include names`. The application needs no new package. New codes `SL6015` to `SL6019`. See [Asking about a running application](docs/ai.md#asking-about-a-running-application), D84 and D85.
 
 ### Fixed
 
