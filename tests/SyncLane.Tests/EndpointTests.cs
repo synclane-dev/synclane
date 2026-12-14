@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Metadata;
 using Microsoft.AspNetCore.Mvc.ApiExplorer;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -356,6 +357,38 @@ public class EndpointTests : PostgresTest
     }
 
     [PostgresFact]
+    public async Task The_monitor_is_mapped_twice_and_each_mapping_keeps_its_own_repairs_and_authorization()
+    {
+        await using var app = await StartAsync(
+            authorize: true, also: endpoints => endpoints.MapSyncLane("/readers", options => options.ReadOnly = true));
+
+        var full = await SendAsync(app, "GET", "/synclane/overview", Remote, (TestAuth.Header, "ops"));
+        var readers = await SendAsync(app, "GET", "/readers/overview", IPAddress.Loopback);
+        var readersFromAfar = await SendAsync(app, "GET", "/readers/overview", Remote, (TestAuth.Header, "ops"));
+        var repair = await SendAsync(
+            app, "POST", $"/synclane/resume?queue={Queue}", Remote, (TestAuth.Header, "ops"), (SyncLaneEndpointOptions.ActionHeader, "1"));
+        var repairByReaders = await SendAsync(
+            app, "POST", $"/readers/resume?queue={Queue}", IPAddress.Loopback, (SyncLaneEndpointOptions.ActionHeader, "1"));
+
+        Assert.Equal((200, 200, 403), (full.Status, readers.Status, readersFromAfar.Status));
+        Assert.Equal((200, 404), (repair.Status, repairByReaders.Status));
+    }
+
+    [PostgresFact]
+    public async Task A_second_mapping_gets_names_of_its_own_and_the_first_keeps_the_names_it_always_had()
+    {
+        await using var app = await StartAsync(also: endpoints => endpoints.MapGroup("/inner").MapSyncLane("/readers"));
+        await using var other = await StartAsync();
+
+        Assert.Equal("/synclane/overview", Path(app, "SyncLane_Overview"));
+        Assert.Equal("/inner/readers/overview", Path(app, "SyncLane2_Overview"));
+        Assert.Equal("/synclane/overview", Path(other, "SyncLane_Overview"));
+        Assert.Null(Path(other, "SyncLane2_Overview"));
+
+        static string? Path(WebApplication app, string name) => app.Services.GetRequiredService<LinkGenerator>().GetPathByName(name);
+    }
+
+    [PostgresFact]
     public async Task The_stream_sends_one_job_event_per_change()
     {
         await using var app = await StartAsync(authorize: true);
@@ -393,7 +426,8 @@ public class EndpointTests : PostgresTest
         return lines;
     }
 
-    private async Task<WebApplication> StartAsync(Action<SyncLaneEndpointOptions>? configure = null, bool authorize = false)
+    private async Task<WebApplication> StartAsync(
+        Action<SyncLaneEndpointOptions>? configure = null, bool authorize = false, Action<IEndpointRouteBuilder>? also = null)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
@@ -425,6 +459,7 @@ public class EndpointTests : PostgresTest
         var group = app.MapSyncLane(configure: configure);
         if (authorize)
             group.RequireAuthorization();
+        also?.Invoke(app);
 
         await app.StartAsync();
         return app;

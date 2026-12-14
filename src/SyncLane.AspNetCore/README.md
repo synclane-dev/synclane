@@ -41,6 +41,7 @@ app.MapSyncLane("/synclane").RequireAuthorization("ops");
 Safe by default:
 - Until the group requires authorization, the endpoints answer only requests from the same machine. A request that came through a proxy (`X-Forwarded-For` and the like) does not count as local.
 - Repairs need the header `X-SyncLane-Action`, which a page on another site cannot send. `MapSyncLane(configure: o => o.ReadOnly = true)` leaves them out.
+- Readers who should only look get a mapping of their own: call `MapSyncLane` again with another prefix, `ReadOnly` and its own policy. Endpoint names (OpenAPI's operation ids) start with `SyncLane_` in the first mapping and `SyncLane2_` in the second, so keep the order of the calls if you generate clients from them.
 - Answers are never cached and never hold a job's cursor, which can contain the other side's token.
 - Each pause, budget limit and repair is written to the actions log with the signed-in user who asked for it.
 
