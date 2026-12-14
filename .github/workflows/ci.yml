@@ -91,6 +91,8 @@ jobs:
         with:
           global-json-file: global.json
 
+      # A connection now and then gets no answer to its first query (14 December 2026, twice), which no run elsewhere has
+      # shown. Verbose, the log says whether that query reached PgBouncer and whether its answer left.
       - name: Start PgBouncer in transaction mode
         run: |
           sudo apt-get update -qq
@@ -106,6 +108,7 @@ jobs:
           pool_mode = transaction
           default_pool_size = 40
           max_client_conn = 1000
+          verbose = 2
           logfile = $RUNNER_TEMP/pgbouncer.log
           pidfile = $RUNNER_TEMP/pgbouncer.pid
           EOF
@@ -127,7 +130,11 @@ jobs:
 
       - name: PgBouncer's log
         if: failure()
-        run: cat "$RUNNER_TEMP/pgbouncer.log"
+        uses: actions/upload-artifact@v7
+        with:
+          name: pgbouncer-log
+          path: ${{ runner.temp }}/pgbouncer.log
+          retention-days: 30
 
   platforms:
     name: Unit tests on ${{ matrix.os }}
