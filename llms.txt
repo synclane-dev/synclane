@@ -17,7 +17,7 @@ Notes for writing recipes:
 - [Integrating SyncLane into an application](https://raw.githubusercontent.com/synclane-dev/synclane/main/docs/integrating.md): start here to add SyncLane to a project: the questions to ask the user first, the decisions with their defaults, every step from the package to production with a check after each, and the mistakes to avoid
 - [Recipes](https://raw.githubusercontent.com/synclane-dev/synclane/main/docs/recipes.md): every part of a recipe: requests, records, paging styles, windows, keys, destinations, authentication, rate budgets, placeholders, what a recipe can never do
 - [Recipe JSON Schema](https://raw.githubusercontent.com/synclane-dev/synclane/main/schemas/recipe.schema.json): every field and value with its description, generated from the types
-- [Writing recipes with an AI assistant](https://raw.githubusercontent.com/synclane-dev/synclane/main/docs/ai.md): `synclane mcp`, its tools, and how credentials stay out of the conversation
+- [SyncLane with an AI assistant](https://raw.githubusercontent.com/synclane-dev/synclane/main/docs/ai.md): `synclane mcp`, its tools for writing recipes and for asking a running application what is wrong, and how credentials stay out of the conversation
 - [Error codes](https://raw.githubusercontent.com/synclane-dev/synclane/main/docs/errors.md): every code with its cause and fix
 - [The command](https://raw.githubusercontent.com/synclane-dev/synclane/main/src/SyncLane.Cli/README.md): `synclane init`, `synclane test` and `synclane mcp`
 - [README](https://raw.githubusercontent.com/synclane-dev/synclane/main/README.md): what SyncLane is, the quick start, and which call to use for what

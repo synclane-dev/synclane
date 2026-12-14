@@ -1,0 +1,175 @@
+namespace SyncLane.Cli.Mcp;
+
+// What the tools read of a running application's monitor. These types are the list of what may reach the assistant: a
+// field the monitor sends and they do not name, such as an error's text, an owner's name or who did something, is never
+// read. A count an older version does not send stays null, so it is never mistaken for a zero.
+
+internal sealed record PageAnswer<T>
+{
+    public required IReadOnlyList<T> Items { get; init; }
+
+    public string? NextCursor { get; init; }
+}
+
+internal sealed record QueueAnswer
+{
+    public required string Queue { get; init; }
+
+    public int Owners { get; init; }
+
+    public int? Planners { get; init; }
+
+    public int? Workers { get; init; }
+
+    public int Due { get; init; }
+
+    public int Postponed { get; init; }
+
+    public int Running { get; init; }
+
+    public int Retrying { get; init; }
+
+    public int Deferred { get; init; }
+
+    public int Abandoned { get; init; }
+
+    public int CompletedLastDay { get; init; }
+
+    public long RecordsLastDay { get; init; }
+
+    public int FailuresLastDay { get; init; }
+
+    public PauseAnswer? Pause { get; init; }
+}
+
+internal sealed record PauseAnswer
+{
+    public required string Queue { get; init; }
+
+    public string? Owner { get; init; }
+
+    public DateTimeOffset PausedAt { get; init; }
+
+    public DateTimeOffset? Until { get; init; }
+}
+
+internal sealed record ProblemAnswer
+{
+    public required string Queue { get; init; }
+
+    public required string Code { get; init; }
+
+    public int Jobs { get; init; }
+
+    public int Abandoned { get; init; }
+
+    public int Owners { get; init; }
+
+    public DateTimeOffset LastSeen { get; init; }
+}
+
+internal sealed record InstanceAnswer
+{
+    public required string Application { get; init; }
+
+    public string Role { get; init; } = "";
+
+    public required string Version { get; init; }
+
+    public DateTimeOffset LastHeartbeatAt { get; init; }
+
+    public DateTimeOffset? StoppedAt { get; init; }
+
+    public bool IsAlive { get; init; }
+
+    public IReadOnlyList<string> SharesNameWith { get; init; } = [];
+}
+
+internal sealed record SwitchAnswer
+{
+    public required string Application { get; init; }
+
+    public string Role { get; init; } = "";
+
+    public bool? RunWorkers { get; init; }
+
+    public bool? RunPlanner { get; init; }
+
+    public DateTimeOffset? ChangedAt { get; init; }
+}
+
+internal sealed record StorageAnswer
+{
+    public required IReadOnlyList<TableAnswer> Tables { get; init; }
+
+    public required IReadOnlyList<QueueStorageAnswer> Queues { get; init; }
+
+    public required IReadOnlyList<CleanUpAnswer> CleanUps { get; init; }
+}
+
+internal sealed record TableAnswer
+{
+    public required string Table { get; init; }
+
+    public long EstimatedRows { get; init; }
+
+    public long TotalBytes { get; init; }
+
+    public long DeadRows { get; init; }
+}
+
+internal sealed record QueueStorageAnswer
+{
+    public required string Queue { get; init; }
+
+    public int MissingOwners { get; init; }
+}
+
+internal sealed record CleanUpAnswer
+{
+    public required string Application { get; init; }
+
+    public DateTimeOffset RanAt { get; init; }
+
+    public bool Succeeded { get; init; }
+}
+
+internal sealed record FreshnessAnswer
+{
+    public required string Queue { get; init; }
+
+    public required string Owner { get; init; }
+
+    public required string Type { get; init; }
+
+    public DateTimeOffset? DataUntil { get; init; }
+
+    public DateTimeOffset? LastCompletedAt { get; init; }
+
+    public string? Status { get; init; }
+
+    public string? Code { get; init; }
+
+    public DateTimeOffset? NextRunAt { get; init; }
+
+    public int HistoryTotal { get; init; }
+
+    public int HistoryCompleted { get; init; }
+
+    public bool Paused { get; init; }
+}
+
+internal sealed record BudgetAnswer
+{
+    public required string Budget { get; init; }
+
+    public required string Key { get; init; }
+
+    public double? Rate { get; init; }
+
+    public DateTimeOffset? PausedUntil { get; init; }
+
+    public DateTimeOffset? LastThrottledAt { get; init; }
+
+    public double? LimitedTo { get; init; }
+}

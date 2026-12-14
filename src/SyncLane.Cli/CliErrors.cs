@@ -76,6 +76,41 @@ internal static class CliErrors
         CliErrorCodes.SinceInvalid, SyncErrorKind.Validation,
         $"--since '{value}' is neither a length of time nor a date. Give a length such as 7d, 12h or 30m, or a date such as 2026-10-01.");
 
+    public static SyncError ServerAddressInvalid() => new(
+        CliErrorCodes.ServerSettingInvalid, SyncErrorKind.Validation,
+        "The address given to --server cannot be used. Give the address MapSyncLane is mapped at, such as https://app.example.com/synclane, " +
+        "without a user name, query or fragment. It must be https, so the token and the answers are not sent in the clear; http is only for this machine (localhost).");
+
+    public static SyncError ServerTokenInvalid(string variable) => new(
+        CliErrorCodes.ServerSettingInvalid, SyncErrorKind.Validation,
+        $"The token in {variable} holds a space, a line break or a character that is not ASCII, so it cannot be sent. Set the variable to the token alone, without 'Bearer' before it.");
+
+    public static SyncError ServerUnreachable(HttpRequestError error) => new(
+        CliErrorCodes.ServerUnreachable, SyncErrorKind.Unavailable,
+        $"The application given to --server was not reached: {Reason(error)}. Check that it runs, and the address in the assistant's MCP settings.");
+
+    public static SyncError ServerTimedOut(TimeSpan timeout) => new(
+        CliErrorCodes.ServerUnreachable, SyncErrorKind.Unavailable,
+        $"The application given to --server did not answer within {timeout.TotalSeconds:0} seconds. Check that it runs and that its database answers.");
+
+    public static SyncError ServerFailed(int status) => new(
+        CliErrorCodes.ServerUnreachable, SyncErrorKind.Unavailable,
+        $"The application given to --server answered {status} when its monitor was read. Its own log says why; check its database first.");
+
+    public static SyncError ServerRefused(int status, string variable, bool tokenSent) => new(
+        CliErrorCodes.ServerRefused, SyncErrorKind.Unauthorized,
+        $"The application given to --server refused the request ({status}). " + (tokenSent
+            ? $"The token in {variable} is expired, or the policy on its MapSyncLane does not accept it: a policy that only knows cookies sends every token to its login page."
+            : $"It wants a token: set {variable} in the assistant's MCP settings. A mapping without authorization answers only its own machine, for example through 'kubectl port-forward' or 'ssh -L'."));
+
+    public static SyncError ServerNotSyncLane() => new(
+        CliErrorCodes.ServerNotSyncLane, SyncErrorKind.NotFound,
+        "The address given to --server did not answer as SyncLane's monitor does. Give the prefix passed to MapSyncLane, such as /synclane; an endpoint that came with a later version is missing until the application's SyncLane packages are updated.");
+
+    public static SyncError ServerAnswerTooLarge(int bytes) => new(
+        CliErrorCodes.ServerAnswerTooLarge, SyncErrorKind.Unavailable,
+        $"The application's answer is larger than {bytes / (1024 * 1024)} MB, more than a page of SyncLane's monitor. Check that --server names the prefix passed to MapSyncLane.");
+
     private static string Reason(HttpRequestError error) => error switch
     {
         HttpRequestError.NameResolutionError => "the host name could not be resolved",
