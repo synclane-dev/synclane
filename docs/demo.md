@@ -28,6 +28,29 @@ docker compose exec postgres psql -U postgres -d synclane \
   -c "select id, owner, type, status, cursor, processed_count, attempt_count, error from synclane.jobs order by id"
 ```
 
+## Asking an assistant about it
+
+The demo maps its monitor, read-only, at `/synclane`, so an AI assistant can say what is wrong with it. Add this to the assistant's MCP settings (it needs the .NET 10 SDK; [other ways and other assistants](ai.md#setting-it-up)):
+
+```json
+{
+  "mcpServers": {
+    "synclane-demo": {
+      "command": "dnx",
+      "args": ["SyncLane.Cli", "--yes", "mcp", "--server", "http://localhost:8080/synclane"]
+    }
+  }
+}
+```
+
+Wait until `globex` shows its `abandoned` job, then ask:
+
+- "Is something wrong with the sync?"
+- "Why is globex's history not complete?"
+- "What should I do about it?"
+
+The assistant finds the job that was given up and that its handler threw `InvalidOperationException`, and not why: the error's text stays in the application unless the settings include it. Add `"--include", "text"` to the arguments and ask again. [What reaches the assistant](ai.md#asking-about-a-running-application) says what is sent and what never is.
+
 <details>
 <summary>Without Docker</summary>
 

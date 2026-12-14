@@ -38,6 +38,12 @@ internal sealed partial class ServerTools(ServerConnection server, TimeProvider 
     private const int MaxText = 300;
     private const int DaysBefore = 7;
 
+    /// <summary>A due job waits seconds for a worker, or as long as the job before it in its lane runs.</summary>
+    private static readonly TimeSpan LongWait = TimeSpan.FromMinutes(10);
+
+    /// <summary>The monitor notes once a day that an owner is still listed, so a day without a note says nothing.</summary>
+    private static readonly TimeSpan Unlisted = TimeSpan.FromDays(2);
+
     private static readonly string[] Failing = ["abandoned", "deferred", "failed"];
     private static readonly string[] Statuses = [.. Failing, "pending", "running", "completed"];
 
@@ -310,8 +316,8 @@ internal sealed partial class ServerTools(ServerConnection server, TimeProvider 
         text.Append(job.Status switch
         {
             "abandoned" => job.CompletedAt is { } given ? $", given up {At(given)}" : "",
-            "completed" => job.CompletedAt is { } completed ? $", completed {At(completed)}" : "",
-            "running" => (job.StartedAt is { } started ? $", first started {At(started)}" : "") + (job.HeartbeatAt is { } heard ? $", its worker last heard {At(heard)}" : ""),
+            "completed" => job.CompletedAt is { } completed ? $", completed {At(completed)}{Took(", {0} after it first started", job.StartedAt, completed)}" : "",
+            "running" => (job.StartedAt is { } started ? $", first started {At(started)}{Took(", {0} of running so far", started, time.GetUtcNow())}" : "") + (job.HeartbeatAt is { } heard ? $", its worker last heard {At(heard)}" : ""),
             _ => $", due {At(job.NextRunAt)}"
         });
         if (job.AttemptCount > 0)
@@ -365,6 +371,11 @@ internal sealed partial class ServerTools(ServerConnection server, TimeProvider 
                 report.Finding($"{name} is paused since {At(pause.PausedAt)}, {Until(pause.Until)}{By(pause.By, pause.Reason)}: none of its jobs run.");
             if (queue.Workers == 0 && waiting > 0)
                 report.Finding($"No live process takes the jobs of {name}, and {Some(waiting, "job")} waiting: the process that runs its workers is down, or they are switched off.");
+            if (queue.Workers != 0 && queue.DueSince is { } since && time.GetUtcNow() - since > LongWait)
+                report.Finding($"Due jobs of {name} wait for a free slot or lane, the longest since {At(since)}, while {Some(queue.Running, "job")} run at once: more comes in " +
+                    "than they finish, so data gets later. Either each job takes long, as with an API that has become slow, or there are too few slots (Concurrency). These numbers do " +
+                    "not say which, and no failures does not rule out a slow API, since slow is not failed: synclane_jobs with status completed shows how long jobs take for how many " +
+                    "records, and the person can say whether that is usual.");
             if (queue.Planners == 0 && queue.Owners > 0)
                 report.Finding($"No live process plans {name}, so its owners get no new jobs: the process that plans it is down, or its planner is switched off.");
             if (queue.Abandoned > 0)
@@ -374,7 +385,7 @@ internal sealed partial class ServerTools(ServerConnection server, TimeProvider 
 
             report.Line("Queues", $"{name}: {Some(queue.Owners, "owner")}; {queue.Due} due, {queue.Running} running, {queue.Postponed} waiting for a rate budget or a set time, " +
                 $"{queue.Retrying} failed and retrying, {queue.Deferred} deferred, {queue.Abandoned} given up; last 24 hours {queue.CompletedLastDay} completed with " +
-                $"{queue.RecordsLastDay} records, {queue.FailuresLastDay} failed attempts; processes running workers {Count(queue.Workers)}, planning {Count(queue.Planners)}.");
+                $"{queue.RecordsLastDay} records, {queue.FailuresLastDay} failed attempts; processes that run its jobs, each several at once: {Count(queue.Workers)}; that plan it: {Count(queue.Planners)}.");
         }
     }
 
@@ -471,6 +482,9 @@ internal sealed partial class ServerTools(ServerConnection server, TimeProvider 
 
             if (queue is { Workers: 0 } && row.Status is "pending" or "failed" or "deferred" && row.NextRunAt <= now)
                 report.Finding($"{name}: a job is due, but no live process runs the workers of {Clean(row.Queue)}.");
+            if (queue is not { Planners: 0 } && row.ListedAt is { } listed && now - listed > Unlisted)
+                report.Finding($"{name}: the application's owner source last returned this owner {At(listed)}, so no new job is made for it. " +
+                    "The account left or was disconnected there, or the owner source leaves it out by mistake.");
             if (queue is { Planners: 0 })
                 report.Finding($"{name}: no live process plans {Clean(row.Queue)}, so no new job is made for it.");
 
@@ -570,7 +584,7 @@ internal sealed partial class ServerTools(ServerConnection server, TimeProvider 
 
     private static string Open(FreshnessAnswer row, string next) => row.Status switch
     {
-        null => "nothing open, so up to date until its next period",
+        null => "no job is open",
         "pending" => row.NextRunAt is { } at ? $"a job waits to run, due {at.UtcDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)} UTC" : "a job waits to run",
         "running" => "a job runs now",
         "failed" => $"a job failed and is retried{next}",
@@ -592,6 +606,17 @@ internal sealed partial class ServerTools(ServerConnection server, TimeProvider 
         };
         var relative = length is null ? "now" : distance > TimeSpan.Zero ? $"{length} ago" : $"in {length}";
         return $"{at.UtcDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)} UTC ({relative})";
+    }
+
+    /// <summary>How long something took, to the second: what a slow API changes while nothing fails.</summary>
+    private static string Took(string format, DateTimeOffset? from, DateTimeOffset to)
+    {
+        if (from is not { } start || to < start)
+            return "";
+
+        var length = to - start;
+        return string.Format(CultureInfo.InvariantCulture, format, length.TotalMinutes < 2 ? $"{(int)length.TotalSeconds} s"
+            : length.TotalHours < 2 ? $"{(int)length.TotalMinutes} min" : $"{(int)length.TotalHours} h");
     }
 
     private string Until(DateTimeOffset? until) => until is { } end ? $"until {At(end)}" : "until someone resumes it";

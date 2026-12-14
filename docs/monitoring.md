@@ -6,8 +6,8 @@ How to see what SyncLane does: the monitor's questions, live changes, the HTTP e
 
 | Call | Answers |
 | --- | --- |
-| `GetOverviewAsync()` | One line per queue: due, postponed, running, retrying, deferred and abandoned jobs; owners; live instances; jobs, records and failures in the last 24 hours. |
-| `GetFreshnessAsync(query)` | Owners ranked by how old their newest completed data is, each with the job that explains it (its status, error code and next run) and how much of its history has loaded. `Search` finds owners by name or key. |
+| `GetOverviewAsync()` | One line per queue: due, postponed, running, retrying, deferred and abandoned jobs; since when the longest waiting due job waits (`DueSince`), which tells a busy queue from one that falls behind; owners; live instances; jobs, records and failures in the last 24 hours. |
+| `GetFreshnessAsync(query)` | Owners ranked by how old their newest completed data is, each with the job that explains it (its status, error code and next run) and how much of its history has loaded. `ListedAt` is when the owner source last returned the owner, noted at most once a day: an owner with old data, no open job and a `ListedAt` days ago is not late, it left. `Search` finds owners by name or key. |
 | `GetFreshnessOwnersAsync(query)` | The same rows grouped by owner across the queues you name, the owner with the oldest data first, so a page never cuts an owner in half. `Show` keeps only the rows, and so the owners, that are stale, need attention (an open job failed, was deferred or abandoned) or are paused. `IncludeTotal` counts the owners. |
 | `GetJobOwnersAsync(query)` | Each owner's jobs counted by status (pending, running, completed, failed, deferred, abandoned) across the queues you name, one row per owner, the owner with the newest job first. `Status` and `Type` narrow the counts, `Search` finds owners by name or key, `IncludeTotal` counts the owners. |
 | `GetProblemsAsync(queue?)` | Failing, deferred and abandoned jobs grouped by error code: "SL5106: 37 jobs, 12 owners" instead of 37 rows. |

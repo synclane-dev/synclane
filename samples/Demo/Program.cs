@@ -3,6 +3,7 @@ using Demo;
 using Demo.Shop;
 using Npgsql;
 using SyncLane;
+using SyncLane.AspNetCore;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -16,6 +17,7 @@ builder.Services.AddSingleton<DemoData>();
 builder.Services.AddSingleton<PretendShop>();
 builder.Services.AddSingleton<ConnectedAccounts>();
 
+builder.Services.AddAuthorization();
 builder.Services.AddSyncLane(lane =>
 {
     lane.ConnectionString = connectionString;
@@ -48,4 +50,9 @@ var app = builder.Build();
 
 await app.Services.GetRequiredService<DemoData>().CreateTablesAsync(CancellationToken.None);
 app.MapDashboard();
+
+// What an assistant reads with `synclane mcp --server http://localhost:8080/synclane`. Everyone may, because a request
+// through Docker's port does not come from this machine, and the data is pretend. Your application names a real policy.
+app.MapSyncLane("/synclane", options => options.ReadOnly = true).RequireAuthorization(policy => policy.RequireAssertion(_ => true));
+
 app.Run();

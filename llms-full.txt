@@ -438,7 +438,7 @@ Every call returns a result: check `Succeeded`, and map `Error.Kind` with `ToHtt
 
 Never delete job rows by hand: the planner's summary would stay, and an owner that came back would never load its history again.
 
-An owner left out of the owner source and never forgotten keeps its rows. SyncLane notices: once a day at most, each planning round records which owners the source listed, and an owner not listed for 90 days is counted in `GetStorageAsync` (`MissingOwners` per queue) and named in a warning in the log. It deletes nothing on its own; forget the ones that left for good with `ForgetOwnerAsync`.
+An owner left out of the owner source and never forgotten keeps its rows. SyncLane notices: once a day at most, each planning round records which owners the source listed, and an owner not listed for 90 days is counted in `GetStorageAsync` (`MissingOwners` per queue) and named in a warning in the log. Long before that, `GetFreshnessAsync` gives each owner's `ListedAt`: data that stands still while nothing fails and `ListedAt` is days ago means the owner source leaves the owner out. SyncLane deletes nothing on its own; forget the ones that left for good with `ForgetOwnerAsync`.
 
 **Done when** a disconnected test owner has no pending jobs, and a reconnected one continues.
 
@@ -612,6 +612,7 @@ The gates of [section 5](#5-prove-it), shorter: the project's tests pass unchang
 | Mistake | What happens | Instead |
 | --- | --- | --- |
 | An owner key that can change, such as a name | The owner's history loads again under the new key. | A stable id; the name goes in `JobOwner.Name`. |
+| An owner source whose filter leaves out an account that is still connected | Its data stands still and nothing fails. | `ListedAt` of `GetFreshnessAsync` says when the source last returned it ([step 10](#step-10-accounts-that-disconnect-or-leave)). |
 | Inserting records | A page that runs twice duplicates them. | Upsert by the record's id. |
 | A slice that takes hours for the biggest owner | A failure late in the slice repeats most of it. | A slice that finishes in minutes at the API's rate. |
 | Looping over all pages in one handler call | Nothing is saved until the end; a crash starts over. | Return after one page. |
@@ -1754,12 +1755,14 @@ If you paste a curl with the token in it into the conversation, the assistant's 
 
 | Tool | What it answers |
 | --- | --- |
-| `synclane_status` | What is wrong now: queues nobody works on or plans, pauses, failures by error code with cause and fix, processes that died, a clean-up that does not run. |
-| `synclane_owner` | Why one owner's data is missing or old: how far it reaches per job type, the job that holds it back, pauses, its history load and its rate budget. Takes the owner's key, or part of its key or name. |
-| `synclane_jobs` | Which jobs fail, are deferred or were given up, newest first, each with its error code, cause and fix, its attempts and what it covers. Or the jobs of one status, such as `running`; by queue, owner or job type. |
+| `synclane_status` | What is wrong now: queues nobody works on or plans, due jobs the workers do not keep up with, pauses, failures by error code with cause and fix, processes that died, a clean-up that does not run. |
+| `synclane_owner` | Why one owner's data is missing or old: how far it reaches per job type, the job that holds it back, pauses, whether the application still lists the owner, its history load and its rate budget. Takes the owner's key, or part of its key or name. |
+| `synclane_jobs` | Which jobs fail, are deferred or were given up, newest first, each with its error code, cause and fix, its attempts and what it covers. Or the jobs of one status, such as `completed` or `running`, with how long each took; by queue, owner or job type. |
 | `synclane_activity` | What changed: completed jobs, records and failures of the last 24 hours against the seven days before, and what operators did, such as pauses, requeues and switches. |
 
 `synclane_status` and `synclane_owner` start with what needs attention, worked out from the monitor's numbers, so the assistant explains a cause instead of guessing one. `synclane_activity` names a fall only when the last day is less than half of both the days before and the same day a week ago, so a quiet Sunday is not taken for a fault.
+
+Try it without an application of your own: [the demo](demo.md#asking-an-assistant-about-it) has a broken account to ask about.
 
 **They only read.** The tools send nothing but `GET`. Give them a mapping that has nothing else to offer, so the token cannot change anything either, whoever holds it:
 
@@ -3378,8 +3381,8 @@ How to see what SyncLane does: the monitor's questions, live changes, the HTTP e
 
 | Call | Answers |
 | --- | --- |
-| `GetOverviewAsync()` | One line per queue: due, postponed, running, retrying, deferred and abandoned jobs; owners; live instances; jobs, records and failures in the last 24 hours. |
-| `GetFreshnessAsync(query)` | Owners ranked by how old their newest completed data is, each with the job that explains it (its status, error code and next run) and how much of its history has loaded. `Search` finds owners by name or key. |
+| `GetOverviewAsync()` | One line per queue: due, postponed, running, retrying, deferred and abandoned jobs; since when the longest waiting due job waits (`DueSince`), which tells a busy queue from one that falls behind; owners; live instances; jobs, records and failures in the last 24 hours. |
+| `GetFreshnessAsync(query)` | Owners ranked by how old their newest completed data is, each with the job that explains it (its status, error code and next run) and how much of its history has loaded. `ListedAt` is when the owner source last returned the owner, noted at most once a day: an owner with old data, no open job and a `ListedAt` days ago is not late, it left. `Search` finds owners by name or key. |
 | `GetFreshnessOwnersAsync(query)` | The same rows grouped by owner across the queues you name, the owner with the oldest data first, so a page never cuts an owner in half. `Show` keeps only the rows, and so the owners, that are stale, need attention (an open job failed, was deferred or abandoned) or are paused. `IncludeTotal` counts the owners. |
 | `GetJobOwnersAsync(query)` | Each owner's jobs counted by status (pending, running, completed, failed, deferred, abandoned) across the queues you name, one row per owner, the owner with the newest job first. `Status` and `Type` narrow the counts, `Search` finds owners by name or key, `IncludeTotal` counts the owners. |
 | `GetProblemsAsync(queue?)` | Failing, deferred and abandoned jobs grouped by error code: "SL5106: 37 jobs, 12 owners" instead of 37 rows. |
@@ -3485,8 +3488,8 @@ app.MapSyncLane("/synclane").RequireAuthorization("ops");
 
 | Method | Path | What it answers |
 | --- | --- | --- |
-| GET | `/overview` | One line per queue: open jobs by state, owners, instances, the last day |
-| GET | `/freshness?queue=&owner=&search=&limit=&cursor=` | Owners ranked by how old their completed data is, with the job that explains it; `search` finds owners by name or key |
+| GET | `/overview` | One line per queue: open jobs by state, how long the longest waiting due job waits, owners, instances, the last day |
+| GET | `/freshness?queue=&owner=&search=&limit=&cursor=` | Owners ranked by how old their completed data is, with the job that explains it and when the owner source last returned them; `search` finds owners by name or key |
 | GET | `/freshness/owners?queues=&search=&show=&staleAfter=&limit=&cursor=&includeTotal=` | The same, grouped by owner across the queues named (repeat `queues`), stalest owner first, so a page never cuts an owner in half; `show` is `all`, `attention`, `stale` or `paused`, `staleAfter` as `1.00:00:00`; `includeTotal=true` counts the owners into `total` |
 | GET | `/problems?queue=` | Failing and abandoned jobs grouped by error code |
 | GET | `/budgets?budget=&search=&includeTotal=&limit=&cursor=` | Rate budgets: learned rate, pause, last refusal; `search` finds budgets by name or key; `includeTotal=true` adds `total`, the number of matching buckets |
@@ -3558,6 +3561,29 @@ The same information without the page:
 docker compose exec postgres psql -U postgres -d synclane \
   -c "select id, owner, type, status, cursor, processed_count, attempt_count, error from synclane.jobs order by id"
 ```
+
+## Asking an assistant about it
+
+The demo maps its monitor, read-only, at `/synclane`, so an AI assistant can say what is wrong with it. Add this to the assistant's MCP settings (it needs the .NET 10 SDK; [other ways and other assistants](ai.md#setting-it-up)):
+
+```json
+{
+  "mcpServers": {
+    "synclane-demo": {
+      "command": "dnx",
+      "args": ["SyncLane.Cli", "--yes", "mcp", "--server", "http://localhost:8080/synclane"]
+    }
+  }
+}
+```
+
+Wait until `globex` shows its `abandoned` job, then ask:
+
+- "Is something wrong with the sync?"
+- "Why is globex's history not complete?"
+- "What should I do about it?"
+
+The assistant finds the job that was given up and that its handler threw `InvalidOperationException`, and not why: the error's text stays in the application unless the settings include it. Add `"--include", "text"` to the arguments and ask again. [What reaches the assistant](ai.md#asking-about-a-running-application) says what is sent and what never is.
 
 <details>
 <summary>Without Docker</summary>

@@ -165,6 +165,37 @@ public sealed class ServerToolsTests
         Assert.Contains("60000 dead rows against 100000 live ones", attention);
     }
 
+    [Theory]
+    [InlineData("2026-12-14T11:20:00+00:00", 1, true)]
+    [InlineData("2026-12-14T11:55:00+00:00", 1, false)]
+    [InlineData("2026-12-14T11:20:00+00:00", 0, false)]
+    public async Task Due_jobs_that_wait_long_are_a_cause_only_while_workers_run(string dueSince, int workers, bool found)
+    {
+        _api.Answer("overview", $$"""[{ "queue": "shop.stores", "owners": 3, "planners": 1, "workers": {{workers}}, "due": 6, "running": 4, "dueSince": "{{dueSince}}" }]""");
+
+        var attention = (await Tools().StatusAsync()).Split("\n\n")[1];
+
+        Assert.Equal(found, attention.Contains("Due jobs of shop.stores wait for a free slot or lane, the longest since 2026-12-14 11:20 UTC (40 min ago), while 4 jobs run at once", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("2026-12-05T12:00:00+00:00", 1, true)]
+    [InlineData("2026-12-13T11:00:00+00:00", 1, false)]
+    [InlineData("2026-12-05T12:00:00+00:00", 0, false)]
+    public async Task An_owner_its_source_no_longer_returns_is_not_called_up_to_date(string listedAt, int planners, bool found)
+    {
+        _api.Answer("overview", $$"""[{ "queue": "shop.stores", "workers": 1, "planners": {{planners}} }]""");
+        _api.Answer("freshness?owner=7", Page($$"""
+            { "queue": "shop.stores", "owner": "7", "type": "orders", "lastCompletedAt": "2026-12-05T12:00:00+00:00", "listedAt": "{{listedAt}}" }
+            """));
+
+        var text = await Tools().OwnerAsync("7");
+
+        Assert.Equal(found, text.Contains("owner source last returned this owner 2026-12-05 12:00 UTC (9 days ago), so no new job is made for it", StringComparison.Ordinal));
+        Assert.Contains("no job is open", text);
+        Assert.DoesNotContain("up to date", text);
+    }
+
     [Fact]
     public async Task A_failure_s_code_comes_with_its_cause_and_fix_from_the_catalog()
     {
@@ -184,7 +215,7 @@ public sealed class ServerToolsTests
 
         Assert.Contains("Needs attention:\n- Nothing in what could be read.\n", text);
         Assert.Contains($"storage ({CliErrorCodes.ServerNotSyncLane})", text);
-        Assert.Contains("processes running workers unknown, planning unknown", text);
+        Assert.Contains("processes that run its jobs, each several at once: unknown; that plan it: unknown", text);
     }
 
     [Fact]
@@ -309,10 +340,21 @@ public sealed class ServerToolsTests
         var text = await Tools().JobsAsync(" Running ");
         var unknown = await Tools().JobsAsync("broken");
 
-        Assert.Contains("Running:\n- job 1, orders of 7 on q (manual), first started 2026-12-14 11:00 UTC (60 min ago), its worker last heard 2026-12-14 11:59 UTC (now).", text);
+        Assert.Contains("Running:\n- job 1, orders of 7 on q (manual), first started 2026-12-14 11:00 UTC (60 min ago), 60 min of running so far, its worker last heard 2026-12-14 11:59 UTC (now).", text);
         Assert.Contains("Only the newest 1 running jobs are listed", text);
         Assert.StartsWith("Failed.\nThe status is one of abandoned, deferred, failed, pending, running, completed", unknown);
         Assert.Single(_api.Seen);
+    }
+
+    [Theory]
+    [InlineData("\"startedAt\": \"2026-12-14T11:58:25+00:00\",", ", completed 2026-12-14 11:59 UTC (now), 50 s after it first started; 47 records saved")]
+    [InlineData("", ", completed 2026-12-14 11:59 UTC (now); 47 records saved")]
+    public async Task A_completed_job_says_how_long_it_took_when_it_is_known(string started, string expected)
+    {
+        _api.Answer("jobs?status=completed", Page(
+            $$"""{ "id": 1, "queue": "q", "owner": "7", "type": "orders", "mode": "recurring", "status": "completed", {{started}} "completedAt": "2026-12-14T11:59:15+00:00", "processedCount": 47 }"""));
+
+        Assert.Contains(expected, await Tools().JobsAsync("completed"));
     }
 
     [Fact]

@@ -24,6 +24,8 @@ internal sealed record QueueAnswer
 
     public int Due { get; init; }
 
+    public DateTimeOffset? DueSince { get; init; }
+
     public int Postponed { get; init; }
 
     public int Running { get; init; }
@@ -172,6 +174,8 @@ internal sealed record FreshnessAnswer
     public int HistoryCompleted { get; init; }
 
     public bool Paused { get; init; }
+
+    public DateTimeOffset? ListedAt { get; init; }
 }
 
 internal sealed record BudgetAnswer

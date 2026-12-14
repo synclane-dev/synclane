@@ -89,8 +89,10 @@ internal sealed class MonitorSql
                        count(*) FILTER (WHERE status = 'running') AS running,
                        count(*) FILTER (WHERE status = 'failed') AS retrying,
                        count(*) FILTER (WHERE status = 'deferred') AS deferred,
-                       count(*) FILTER (WHERE status = 'abandoned') AS abandoned
-                FROM {jobs}
+                       count(*) FILTER (WHERE status = 'abandoned') AS abandoned,
+                       min(next_run_at) FILTER (
+                           WHERE status = 'pending' AND next_run_at <= @now AND mode <> 'initial' AND NOT {JobSql.PausedOver(schema, "j")}) AS due_since
+                FROM {jobs} AS j
                 WHERE status <> 'completed'
                 GROUP BY queue
             ),
@@ -122,7 +124,7 @@ internal sealed class MonitorSql
                    coalesce(retrying, 0)::int, coalesce(deferred, 0)::int, coalesce(abandoned, 0)::int,
                    coalesce(completed, 0)::int, coalesce(records, 0)::bigint, coalesce(failures, 0)::int,
                    paused_by, reason, paused_at, until,
-                   coalesce(planners, 0)::int, coalesce(workers, 0)::int
+                   coalesce(planners, 0)::int, coalesce(workers, 0)::int, due_since
             FROM open
             FULL JOIN owners USING (queue)
             FULL JOIN day USING (queue)
@@ -139,7 +141,7 @@ internal sealed class MonitorSql
                    coalesce(h.total, 0), coalesce(h.completed, 0),
                    c.sort_key,
                    {JobSql.PausedOver(schema, "c")},
-                   (SELECT n.name FROM {owners} AS n WHERE n.queue = c.queue AND n.owner = c.owner)
+                   w.name, w.listed_at
             FROM (
                 SELECT queue, owner, type, completed_to, completed_at, coalesce(completed_to, completed_at, @never) AS sort_key
                 FROM {coverage} AS s
@@ -163,6 +165,7 @@ internal sealed class MonitorSql
                 FROM {jobs} AS j
                 WHERE j.queue = c.queue AND j.owner = c.owner AND j.type = c.type AND j.mode = 'initial'
             ) AS h ON true
+            LEFT JOIN {owners} AS w ON w.queue = c.queue AND w.owner = c.owner
             WHERE @after_key::timestamptz IS NULL
                OR (c.sort_key, c.queue, c.owner, c.type) > (@after_key, @after_queue, @after_owner, @after_type)
             ORDER BY c.sort_key, c.queue, c.owner, c.type
@@ -234,7 +237,7 @@ internal sealed class MonitorSql
                    coalesce(h.total, 0), coalesce(h.completed, 0),
                    s.group_key,
                    {JobSql.PausedOver(schema, "r")},
-                   (SELECT n.name FROM {owners} AS n WHERE n.queue = r.queue AND n.owner = r.owner),
+                   w.name, w.listed_at,
                    s.group_name,
                    (SELECT count(*) FROM p) > @limit
             FROM shown AS s
@@ -252,6 +255,7 @@ internal sealed class MonitorSql
                 FROM {jobs} AS j
                 WHERE j.queue = r.queue AND j.owner = r.owner AND j.type = r.type AND j.mode = 'initial'
             ) AS h ON true
+            LEFT JOIN {owners} AS w ON w.queue = r.queue AND w.owner = r.owner
             ORDER BY s.group_key, s.owner, r.sort_key, r.queue, r.type
             """);
 

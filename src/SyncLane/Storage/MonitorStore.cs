@@ -34,6 +34,7 @@ internal sealed class MonitorStore(NpgsqlDataSource dataSource, MonitorSql sql)
                 FailuresLastDay = reader.GetInt32(11),
                 Planners = reader.GetInt32(16),
                 Workers = reader.GetInt32(17),
+                DueSince = Moment(reader, 18),
                 Pause = reader.IsDBNull(12) ? null : new PauseInfo
                 {
                     Queue = reader.GetString(0),
@@ -111,12 +112,12 @@ internal sealed class MonitorStore(NpgsqlDataSource dataSource, MonitorSql sql)
             if (rows is null || groups[^1].Owner != row.Owner)
             {
                 rows = [];
-                groups.Add(new OwnerFreshnessGroup { Owner = row.Owner, OwnerName = Text(reader, 14), Rows = rows });
+                groups.Add(new OwnerFreshnessGroup { Owner = row.Owner, OwnerName = Text(reader, 15), Rows = rows });
             }
 
             rows.Add(row);
             lastKey = reader.GetFieldValue<DateTimeOffset>(11);
-            more = reader.GetBoolean(15);
+            more = reader.GetBoolean(16);
         }
 
         long? total = null;
@@ -154,7 +155,8 @@ internal sealed class MonitorStore(NpgsqlDataSource dataSource, MonitorSql sql)
             NextRunAt = Moment(reader, 8),
             HistoryTotal = reader.GetInt32(9),
             HistoryCompleted = reader.GetInt32(10),
-            Paused = reader.GetBoolean(12)
+            Paused = reader.GetBoolean(12),
+            ListedAt = Moment(reader, 14)
         };
     }
 
