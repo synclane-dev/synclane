@@ -28,6 +28,14 @@ public sealed record QueueOverview
     /// <summary>Jobs due now, waiting for a free slot or lane.</summary>
     public int Due { get; init; }
 
+    /// <summary>
+    /// When the due job that has waited longest for a free slot or lane became due. <c>null</c> when none waits. Slices of
+    /// history, which are meant to wait for newer data, and jobs held by a pause are left out, so a time long past means
+    /// that the workers do not keep up: a slow API, a lane with too much to do, or too little
+    /// <see cref="QueueOptions.Concurrency"/>.
+    /// </summary>
+    public DateTimeOffset? DueSince { get; init; }
+
     /// <summary>Jobs waiting without using an attempt, for example for a rate budget.</summary>
     public int Postponed { get; init; }
 

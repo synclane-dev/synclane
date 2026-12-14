@@ -37,10 +37,42 @@ public class MonitorTests : PostgresTest
             new QueueOverview
             {
                 Queue = Queue, Owners = 2, Instances = 1, Planners = 1, Workers = 1,
-                Due = 1, Postponed = 1, Running = 1, Retrying = 1, Deferred = 1, Abandoned = 1,
+                Due = 1, DueSince = Noon.AddMinutes(-1), Postponed = 1, Running = 1, Retrying = 1, Deferred = 1, Abandoned = 1,
                 CompletedLastDay = 1, RecordsLastDay = 7, FailuresLastDay = 1
             },
             stores);
+    }
+
+    [PostgresFact]
+    public async Task The_longest_wait_is_of_a_due_job_that_should_run_now_not_of_history_or_a_paused_owner()
+    {
+        await InsertRowAsync("a", JobMode.Initial, JobStatus.Pending, Noon.AddHours(-9), key: "history");
+        await InsertRowAsync("b", JobMode.Recurring, JobStatus.Pending, Noon.AddHours(-8), key: "paused");
+        await InsertRowAsync("c", JobMode.Recurring, JobStatus.Failed, Noon.AddHours(-7), key: "retrying");
+        var monitor = Monitor();
+        Assert.True((await monitor.PauseAsync(Queue, "b", "asked to")).Succeeded);
+
+        var nothingWaits = Assert.Single((await monitor.GetOverviewAsync()).GetValueOrThrow());
+        await InsertRowAsync("d", JobMode.Manual, JobStatus.Pending, Noon.AddMinutes(-20), key: "newer");
+        await InsertRowAsync("c", JobMode.Recurring, JobStatus.Pending, Noon.AddMinutes(-40), key: "older");
+        var late = Assert.Single((await monitor.GetOverviewAsync()).GetValueOrThrow());
+
+        Assert.Equal((2, null), (nothingWaits.Due, nothingWaits.DueSince));
+        Assert.Equal((4, Noon.AddMinutes(-40)), (late.Due, late.DueSince));
+    }
+
+    [PostgresFact]
+    public async Task Freshness_says_when_the_owner_source_last_returned_the_owner()
+    {
+        await InsertCoverageAsync("left", "orders", Noon.AddDays(-9), Noon.AddDays(-9));
+        await InsertCoverageAsync("by-hand", "orders", Noon, Noon);
+        await ExecuteAsync($"INSERT INTO {Schema}.owners (queue, owner, updated_at, listed_at) VALUES ('{Queue}', 'left', now(), '{Noon.AddDays(-9):O}')");
+
+        var rows = (await Monitor().GetFreshnessAsync(new FreshnessQuery { Queue = Queue })).Items;
+        var groups = (await Monitor().GetFreshnessOwnersAsync(new FreshnessOwnerQuery { Queues = [Queue] })).Items;
+
+        Assert.Equal([("left", Noon.AddDays(-9)), ("by-hand", null)], rows.Select(row => (row.Owner, row.ListedAt)));
+        Assert.Equal(rows, groups.SelectMany(group => group.Rows));
     }
 
     [PostgresFact]

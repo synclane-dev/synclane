@@ -47,7 +47,8 @@ public sealed record OwnerFreshness
 
     /// <summary>
     /// The status of the open job that matters most: abandoned, then deferred, failed, running, pending. <c>null</c> when
-    /// nothing is open, which means the owner is up to date until its next period.
+    /// nothing is open: the owner is up to date until its next period, or nothing is planned for it any more
+    /// (<see cref="ListedAt"/>).
     /// </summary>
     public JobStatus? Status { get; init; }
 
@@ -65,6 +66,13 @@ public sealed record OwnerFreshness
 
     /// <summary>Slices of history completed.</summary>
     public int HistoryCompleted { get; init; }
+
+    /// <summary>
+    /// When the queue's owner source last returned this owner, noted at most once a day. More than two days ago, while the
+    /// queue is planned, means the owner source no longer returns it, so no new job is made for it: the account left or was
+    /// disconnected. <c>null</c> when no owner source ever listed it, as for an owner that only gets jobs by hand.
+    /// </summary>
+    public DateTimeOffset? ListedAt { get; init; }
 
     /// <summary>A pause of the queue or of this owner holds its jobs back.</summary>
     public bool Paused { get; init; }

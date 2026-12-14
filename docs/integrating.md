@@ -419,7 +419,7 @@ Every call returns a result: check `Succeeded`, and map `Error.Kind` with `ToHtt
 
 Never delete job rows by hand: the planner's summary would stay, and an owner that came back would never load its history again.
 
-An owner left out of the owner source and never forgotten keeps its rows. SyncLane notices: once a day at most, each planning round records which owners the source listed, and an owner not listed for 90 days is counted in `GetStorageAsync` (`MissingOwners` per queue) and named in a warning in the log. It deletes nothing on its own; forget the ones that left for good with `ForgetOwnerAsync`.
+An owner left out of the owner source and never forgotten keeps its rows. SyncLane notices: once a day at most, each planning round records which owners the source listed, and an owner not listed for 90 days is counted in `GetStorageAsync` (`MissingOwners` per queue) and named in a warning in the log. Long before that, `GetFreshnessAsync` gives each owner's `ListedAt`: data that stands still while nothing fails and `ListedAt` is days ago means the owner source leaves the owner out. SyncLane deletes nothing on its own; forget the ones that left for good with `ForgetOwnerAsync`.
 
 **Done when** a disconnected test owner has no pending jobs, and a reconnected one continues.
 
@@ -593,6 +593,7 @@ The gates of [section 5](#5-prove-it), shorter: the project's tests pass unchang
 | Mistake | What happens | Instead |
 | --- | --- | --- |
 | An owner key that can change, such as a name | The owner's history loads again under the new key. | A stable id; the name goes in `JobOwner.Name`. |
+| An owner source whose filter leaves out an account that is still connected | Its data stands still and nothing fails. | `ListedAt` of `GetFreshnessAsync` says when the source last returned it ([step 10](#step-10-accounts-that-disconnect-or-leave)). |
 | Inserting records | A page that runs twice duplicates them. | Upsert by the record's id. |
 | A slice that takes hours for the biggest owner | A failure late in the slice repeats most of it. | A slice that finishes in minutes at the API's rate. |
 | Looping over all pages in one handler call | Nothing is saved until the end; a crash starts over. | Return after one page. |
