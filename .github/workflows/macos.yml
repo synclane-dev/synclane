@@ -1,0 +1,39 @@
+name: macOS
+
+# The unit tests on macOS, apart from CI: GitHub's macOS runners are sometimes not available at all, and a run that never
+# got one is cancelled, which showed the whole of CI as failing. Here it says only what it is. Not on pull requests, which
+# should not wait for a runner either; run it by hand from the Actions tab for a change that may behave differently there.
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch makes the run before it pointless.
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Unit tests on macos-latest
+    runs-on: macos-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Build
+        run: dotnet build --configuration Release
+
+      # Without SYNCLANE_TEST_DB the PostgreSQL tests are skipped.
+      - name: Test
+        run: dotnet test --configuration Release --no-build
