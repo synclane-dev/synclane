@@ -1,8 +1,9 @@
 namespace SyncLane.Cli.Mcp;
 
 // What the tools read of a running application's monitor. These types are the list of what may reach the assistant: a
-// field the monitor sends and they do not name, such as an error's text, an owner's name or who did something, is never
-// read. A count an older version does not send stays null, so it is never mistaken for a zero.
+// field the monitor sends and they do not name, such as a job's key or the machine that runs it, is never read. Names and
+// texts have types of their own, NameAnswer and TextAnswer, which are dropped while reading unless the settings include
+// them. A count an older version does not send stays null, so it is never mistaken for a zero.
 
 internal sealed record PageAnswer<T>
 {
@@ -48,6 +49,10 @@ internal sealed record PauseAnswer
 
     public string? Owner { get; init; }
 
+    public NameAnswer? By { get; init; }
+
+    public TextAnswer? Reason { get; init; }
+
     public DateTimeOffset PausedAt { get; init; }
 
     public DateTimeOffset? Until { get; init; }
@@ -66,6 +71,8 @@ internal sealed record ProblemAnswer
     public int Owners { get; init; }
 
     public DateTimeOffset LastSeen { get; init; }
+
+    public TextAnswer? Example { get; init; }
 }
 
 internal sealed record InstanceAnswer
@@ -94,6 +101,10 @@ internal sealed record SwitchAnswer
     public bool? RunWorkers { get; init; }
 
     public bool? RunPlanner { get; init; }
+
+    public NameAnswer? By { get; init; }
+
+    public TextAnswer? Reason { get; init; }
 
     public DateTimeOffset? ChangedAt { get; init; }
 }
@@ -140,6 +151,8 @@ internal sealed record FreshnessAnswer
 
     public required string Owner { get; init; }
 
+    public NameAnswer? OwnerName { get; init; }
+
     public required string Type { get; init; }
 
     public DateTimeOffset? DataUntil { get; init; }
@@ -149,6 +162,8 @@ internal sealed record FreshnessAnswer
     public string? Status { get; init; }
 
     public string? Code { get; init; }
+
+    public TextAnswer? Error { get; init; }
 
     public DateTimeOffset? NextRunAt { get; init; }
 
@@ -172,4 +187,76 @@ internal sealed record BudgetAnswer
     public DateTimeOffset? LastThrottledAt { get; init; }
 
     public double? LimitedTo { get; init; }
+}
+
+internal sealed record JobAnswer
+{
+    public required long Id { get; init; }
+
+    public required string Queue { get; init; }
+
+    public required string Owner { get; init; }
+
+    public NameAnswer? OwnerName { get; init; }
+
+    public required string Type { get; init; }
+
+    public required string Mode { get; init; }
+
+    public required string Status { get; init; }
+
+    public NameAnswer? RequestedBy { get; init; }
+
+    public DateTimeOffset? WindowStart { get; init; }
+
+    public DateTimeOffset? WindowEnd { get; init; }
+
+    public long ProcessedCount { get; init; }
+
+    public int AttemptCount { get; init; }
+
+    public ErrorAnswer? Error { get; init; }
+
+    public DateTimeOffset NextRunAt { get; init; }
+
+    public DateTimeOffset? HeartbeatAt { get; init; }
+
+    public DateTimeOffset CreatedAt { get; init; }
+
+    public DateTimeOffset? StartedAt { get; init; }
+
+    public DateTimeOffset? CompletedAt { get; init; }
+}
+
+internal sealed record ActionAnswer
+{
+    public required DateTimeOffset At { get; init; }
+
+    public required string Action { get; init; }
+
+    public string? Queue { get; init; }
+
+    public string? Owner { get; init; }
+
+    /// <summary>Can hold a job's key or an error's first words, depending on the action: never shown as it is.</summary>
+    public string? Target { get; init; }
+
+    public int Changed { get; init; }
+
+    public NameAnswer? By { get; init; }
+
+    public TextAnswer? Reason { get; init; }
+}
+
+internal sealed record VolumeAnswer
+{
+    public required DateTimeOffset Start { get; init; }
+
+    public long Completed { get; init; }
+
+    public long Records { get; init; }
+
+    public long Failures { get; init; }
+
+    public long Abandoned { get; init; }
 }

@@ -32,6 +32,8 @@ public sealed class ServerToolsMonitorTests : PostgresTest
         var status = await tools.StatusAsync();
         var byName = await tools.OwnerAsync(planted.Name);
         var byKey = await tools.OwnerAsync("42");
+        var jobs = await tools.JobsAsync();
+        var activity = await tools.ActivityAsync();
 
         Assert.Contains($"2 jobs of {Queue} given up", status);
         Assert.Contains($"{Queue}, SL5106: 1 job of 1 owner, 1 of them given up", status);
@@ -43,11 +45,54 @@ public sealed class ServerToolsMonitorTests : PostgresTest
         Assert.Contains("orders of 42 on stores: a job was given up with SL5106", byKey);
         Assert.DoesNotContain("Not read", byKey);
         Assert.Equal(byKey, byName);
-        Assert.All([status, byKey], text =>
+        Assert.Matches($@"job \d+, orders of 42 on {Queue} \(manual\), SL5106, given up", jobs);
+        Assert.Matches($@"job \d+, products of 42 on {Queue} \(manual\), another error, given up", jobs);
+        Assert.Contains($"pause on 42 of {Queue}; changed 1.", activity);
+        Assert.Contains("switch, shop: workers on, planner as set; changed 1.", activity);
+        Assert.Matches($@"skip job on 42 of {Queue}, job \d+ invoices; changed 1\.", activity);
+        Assert.Contains($"requeue by code on {Queue}, another error; changed 1.", activity);
+        Assert.Contains("1 job completed with 30 records", activity);
+        Assert.All([jobs, activity], text => Assert.DoesNotContain("Not read", text));
+        Assert.All([status, byKey, jobs, activity], text =>
         {
             Assert.DoesNotContain(planted.Canary, text);
             Assert.DoesNotContain(Token, text);
         });
+    }
+
+    [PostgresFact]
+    public async Task Names_and_texts_reach_the_assistant_only_as_the_settings_include_them()
+    {
+        await using var app = await StartAsync();
+        var planted = await PlantAsync(app.Services.GetRequiredService<ISyncLaneMonitor>());
+
+        var (status, owner, jobs, activity) = await AskAsync(Shown.Names);
+        Assert.All([owner, jobs], text => Assert.Contains($"42 (\"{planted.Name}\")", text));
+        Assert.All([status, owner, activity], text => Assert.Contains($"by \"by {planted.Canary}\"", text));
+        Assert.Contains($"asked for by \"{planted.Canary}\"", jobs);
+        Assert.All([status, owner, jobs, activity], text =>
+        {
+            Assert.DoesNotContain($"reason {planted.Canary}", text);
+            Assert.DoesNotContain($"SL5106: {planted.Canary}", text);
+            Assert.DoesNotContain($":{planted.Canary}", text);
+        });
+
+        (status, owner, jobs, activity) = await AskAsync(Shown.Text);
+        Assert.All([status, owner, activity], text => Assert.Contains($"reason \"reason {planted.Canary}\"", text));
+        Assert.All([status, owner, jobs], text => Assert.Contains($"It says \"SL5106: {planted.Canary}\".", text));
+        Assert.All([status, owner, jobs, activity], text =>
+        {
+            Assert.DoesNotContain(planted.Name, text);
+            Assert.DoesNotContain($"by {planted.Canary}", text);
+            Assert.DoesNotContain($"asked for by", text);
+            Assert.DoesNotContain($":{planted.Canary}", text);
+        });
+
+        async Task<(string, string, string, string)> AskAsync(Shown shown)
+        {
+            var tools = Tools(app, Token, shown);
+            return (await tools.StatusAsync(), await tools.OwnerAsync("42"), await tools.JobsAsync(), await tools.ActivityAsync());
+        }
     }
 
     [PostgresFact]
@@ -72,12 +117,18 @@ public sealed class ServerToolsMonitorTests : PostgresTest
         await ExecuteAsync($"INSERT INTO {Schema}.owners (queue, owner, name, updated_at) VALUES ('{Queue}', '42', '{name}', now())");
         await ExecuteAsync($"INSERT INTO {Schema}.coverage (queue, owner, type) VALUES ('{Queue}', '42', 'orders'), ('{Queue}', '42', 'products')");
 
+        var skipped = await InsertRowAsync("42", JobMode.Manual, JobStatus.Abandoned, now, key: $"three:{canary}", completedAt: now, type: "invoices");
+        Assert.True((await monitor.SkipJobAsync(skipped, $"reason {canary}", $"by {canary}")).Succeeded);
+        var requeued = await InsertRowAsync("43", JobMode.Manual, JobStatus.Failed, now, key: "four");
+        await ExecuteAsync($"UPDATE {Schema}.jobs SET error = '{canary} words: and more' WHERE id = {requeued}");
+        Assert.Equal(1, (await monitor.RequeueByCodeAsync(Queue, $"{canary} words", $"by {canary}")).Value);
+        await ExecuteAsync($"INSERT INTO {Schema}.job_stats (hour, queue, type, completed, records) VALUES (date_trunc('hour', now()), '{Queue}', 'orders', 1, 30)");
         Assert.True((await monitor.PauseAsync(Queue, "42", $"reason {canary}", $"by {canary}")).Succeeded);
         Assert.True((await monitor.SetSwitchAsync("shop", null, true, null, $"reason {canary}", $"by {canary}")).Succeeded);
         return (canary, name);
     }
 
-    private static ServerTools Tools(WebApplication app, string? token) => new(
+    private static ServerTools Tools(WebApplication app, string? token, Shown shown = Shown.Nothing) => new(
         ServerConnection.Create(
             new CliHost
             {
@@ -87,7 +138,8 @@ public sealed class ServerToolsMonitorTests : PostgresTest
                 Environment = name => name == ServerConnection.TokenVariable ? token : null,
                 Network = app.GetTestServer().CreateHandler
             },
-            "https://app.example.com/synclane/read").Value!,
+            "https://app.example.com/synclane/read",
+            shown).Value!,
         TimeProvider.System);
 
     private async Task<WebApplication> StartAsync()

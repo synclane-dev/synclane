@@ -20,21 +20,29 @@ internal static class McpCommand
             Description = "The address MapSyncLane is mapped at in a running application, such as https://app.example.com/synclane. Adds tools that " +
                           $"read its monitor and change nothing. Its token, if it wants one, comes from {ServerConnection.TokenVariable}."
         };
+        var include = new Option<string[]>("--include")
+        {
+            Description = "With --server, also give the assistant what is left out by default: 'names' for owners' names and who did something, 'text' " +
+                          "for error texts and reasons. They reach the assistant's provider.",
+            AllowMultipleArgumentsPerToken = true
+        };
+        include.AcceptOnlyFromAmong("names", "text");
         var command = new Command("mcp", "Serves the recipe tools to an AI assistant (MCP over standard input and output). Add it to the assistant's MCP settings; it is not meant to be typed.")
         {
             folder,
-            server
+            server,
+            include
         };
-        command.SetAction((result, cancellationToken) => RunAsync(host, result.GetValue(folder), result.GetValue(server), cancellationToken));
+        command.SetAction((result, cancellationToken) => RunAsync(host, result.GetValue(folder), result.GetValue(server), cancellationToken, Included(result.GetValue(include))));
         return command;
     }
 
-    internal static async Task<int> RunAsync(CliHost host, string? folder, string? server, CancellationToken cancellationToken)
+    internal static async Task<int> RunAsync(CliHost host, string? folder, string? server, CancellationToken cancellationToken, Shown shown = Shown.Nothing)
     {
         if (folder is not null && !Directory.Exists(Path.GetFullPath(folder, host.Directory)))
             return host.Fail(CliErrors.FolderMissing(folder));
 
-        var connection = server is null ? null : ServerConnection.Create(host, server);
+        var connection = server is null ? null : ServerConnection.Create(host, server, shown);
         if (connection is { Succeeded: false })
             return host.Fail(connection.Errors);
 
@@ -56,7 +64,10 @@ internal static class McpCommand
         foreach (var tool in ServerTools.Create(application, host.Time))
             options.ToolCollection!.Add(tool);
 
-        options.ServerInstructions = $"{ServerTools.Instructions}\n\n{options.ServerInstructions}";
+        options.ServerInstructions = $"{ServerTools.Instructions(application.Shown)}\n\n{options.ServerInstructions}";
         return options;
     }
+
+    internal static Shown Included(string[]? parts) =>
+        (parts ?? []).Aggregate(Shown.Nothing, (shown, part) => shown | (part == "names" ? Shown.Names : Shown.Text));
 }

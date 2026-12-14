@@ -48,10 +48,10 @@ public sealed class McpTests : IDisposable
         await using var session = await Session.StartAsync(Host(), application);
 
         var tools = await session.Client.ListToolsAsync();
-        var added = tools.Where(tool => tool.Name is "synclane_status" or "synclane_owner").ToList();
+        var added = tools.Where(tool => tool.Name is "synclane_status" or "synclane_owner" or "synclane_jobs" or "synclane_activity").ToList();
 
-        Assert.Equal(8, tools.Count);
-        Assert.Equal(2, added.Count);
+        Assert.Equal(10, tools.Count);
+        Assert.Equal(4, added.Count);
         Assert.All(added, tool => Assert.True(tool.ProtocolTool.Annotations is { ReadOnlyHint: true, OpenWorldHint: true }));
         Assert.Contains("These tools change nothing", session.Client.ServerInstructions);
         Assert.Contains("environment variable", session.Client.ServerInstructions);
