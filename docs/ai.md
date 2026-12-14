@@ -1,4 +1,6 @@
-# Writing recipes with an AI assistant
+# SyncLane with an AI assistant
+
+An AI assistant can write a recipe for you, and it can tell you [what a running application's sync is doing and what is wrong with it](#asking-about-a-running-application).
 
 An AI assistant can write a recipe for you from a curl that works. SyncLane gives it two things:
 
@@ -93,6 +95,46 @@ curl -H "Authorization: Bearer $SHOP_TOKEN" "https://api.example-shop.com/v1/ord
 `synclane_init` replaces `$SHOP_TOKEN` (or `${SHOP_TOKEN}`) with the variable's value when it sends the request, and the recipe it writes names a credential instead. `synclane_test` reads the credential from the variables named in its error (`SL6007`), such as `SYNCLANE_EXAMPLE_SHOP_TOKEN`; set those the same way. Whether `${SHOP_TOKEN}` in the settings is read from your shell depends on the assistant; where it is not, write the value there, and keep that file out of version control.
 
 If you paste a curl with the token in it into the conversation, the assistant's provider has the token. Revoke it and make a new one.
+
+## Asking about a running application
+
+"Why are Blue Toys' orders two days old?" The assistant can answer that from the application's own [monitor](monitoring.md). Give `synclane mcp` the address `MapSyncLane` is mapped at:
+
+```json
+{
+  "mcpServers": {
+    "shop": {
+      "command": "dnx",
+      "args": ["SyncLane.Cli", "--yes", "mcp", "--server", "https://app.example.com/synclane/read"],
+      "env": { "SYNCLANE_SERVER_BEARER": "${SHOP_MONITOR_BEARER}" }
+    }
+  }
+}
+```
+
+| Tool | What it answers |
+| --- | --- |
+| `synclane_status` | What is wrong now: queues nobody works on or plans, pauses, failures by error code with cause and fix, processes that died, a clean-up that does not run. |
+| `synclane_owner` | Why one owner's data is missing or old: how far it reaches per job type, the job that holds it back, pauses, its history load and its rate budget. Takes the owner's key, or part of its key or name. |
+
+Both start with what needs attention, worked out from the monitor's numbers, so the assistant explains a cause instead of guessing one.
+
+**They only read.** The tools send nothing but `GET`. Give them a mapping that has nothing else to offer, so the token cannot change anything either, whoever holds it:
+
+```csharp
+app.MapSyncLane("/synclane").RequireAuthorization("ops");
+app.MapSyncLane("/synclane/read", options => options.ReadOnly = true).RequireAuthorization("ops-read");
+```
+
+**How it gets in:**
+
+- On your own machine, nothing is needed: `--server http://localhost:5000/synclane` works while the application runs there.
+- With a token: the policy must accept a bearer token, which is read from `SYNCLANE_SERVER_BEARER`. A policy that only knows cookies sends it to the login page (`SL6017`).
+- Without a token: leave the read-only mapping without authorization, and it answers only requests from its own machine. Reach it through `kubectl port-forward` or `ssh -L` and use the `http://localhost` address; who may open that tunnel is who may ask.
+
+The address must be https, except on your own machine. The assistant cannot change it: it is in the settings, not in a tool.
+
+**What reaches the assistant, and so its provider:** queue names, job types, owners' keys, error codes and exception types, counts, rates and times. **What does not:** error texts, owners' names, job keys and arguments, who paused something and why. Those are written by people and other people's APIs; they can hold a customer's data, or a sentence meant to mislead an assistant. Every answer says that they were left out. If your owners' keys identify people, for example because they are e-mail addresses, they do reach the provider: do not connect an assistant then.
 
 ## Without MCP
 

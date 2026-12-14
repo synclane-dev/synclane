@@ -29,14 +29,19 @@ internal sealed class CliHost
     public TimeProvider Time { get; init; } = TimeProvider.System;
 
     /// <summary>The same host, working in another folder.</summary>
-    public CliHost In(string directory) => new()
+    public CliHost In(string directory) => With(directory, Environment);
+
+    /// <summary>The same host, reading another environment.</summary>
+    public CliHost Reading(Func<string, string?> environment) => With(Directory, environment);
+
+    private CliHost With(string directory, Func<string, string?> environment) => new()
     {
         Out = Out,
         Error = Error,
         Directory = directory,
         Piped = Piped,
         AskSecret = AskSecret,
-        Environment = Environment,
+        Environment = environment,
         Network = Network,
         Time = Time
     };
@@ -58,6 +63,14 @@ internal sealed class CliHost
         new(Network?.Invoke() ?? new SocketsHttpHandler { AllowAutoRedirect = false, AutomaticDecompression = DecompressionMethods.All })
         {
             Timeout = TimeSpan.FromSeconds(100)
+        };
+
+    /// <summary>The client <c>synclane mcp --server</c> reads a running application with. It keeps no cookies and follows no redirect.</summary>
+    public HttpClient ServerClient(int maxAnswerBytes) =>
+        new(Network?.Invoke() ?? new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false, AutomaticDecompression = DecompressionMethods.All })
+        {
+            Timeout = TimeSpan.FromSeconds(30),
+            MaxResponseContentBufferSize = maxAnswerBytes
         };
 
     public int Fail(IEnumerable<SyncError> errors)

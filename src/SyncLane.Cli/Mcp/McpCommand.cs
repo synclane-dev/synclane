@@ -15,23 +15,48 @@ internal static class McpCommand
         {
             Description = "The folder the tools read and write recipes in. By default, the folder the assistant starts the server in."
         };
+        var server = new Option<string?>("--server")
+        {
+            Description = "The address MapSyncLane is mapped at in a running application, such as https://app.example.com/synclane. Adds tools that " +
+                          $"read its monitor and change nothing. Its token, if it wants one, comes from {ServerConnection.TokenVariable}."
+        };
         var command = new Command("mcp", "Serves the recipe tools to an AI assistant (MCP over standard input and output). Add it to the assistant's MCP settings; it is not meant to be typed.")
         {
-            folder
+            folder,
+            server
         };
-        command.SetAction((result, cancellationToken) => RunAsync(host, result.GetValue(folder), cancellationToken));
+        command.SetAction((result, cancellationToken) => RunAsync(host, result.GetValue(folder), result.GetValue(server), cancellationToken));
         return command;
     }
 
-    internal static async Task<int> RunAsync(CliHost host, string? folder, CancellationToken cancellationToken)
+    internal static async Task<int> RunAsync(CliHost host, string? folder, string? server, CancellationToken cancellationToken)
     {
         if (folder is not null && !Directory.Exists(Path.GetFullPath(folder, host.Directory)))
             return host.Fail(CliErrors.FolderMissing(folder));
 
-        var options = RecipeTools.Options(folder is null ? host : host.In(Path.GetFullPath(folder, host.Directory)));
+        var connection = server is null ? null : ServerConnection.Create(host, server);
+        if (connection is { Succeeded: false })
+            return host.Fail(connection.Errors);
+
+        using var application = connection?.Value;
+        var options = Options(folder is null ? host : host.In(Path.GetFullPath(folder, host.Directory)), application);
         await using var transport = new StdioServerTransport(options, loggerFactory: null);
-        await using var server = McpServer.Create(transport, options);
-        await server.RunAsync(cancellationToken);
+        await using var session = McpServer.Create(transport, options);
+        await session.RunAsync(cancellationToken);
         return 0;
+    }
+
+    /// <summary>The recipe tools, and with a running application to read, the tools that read it.</summary>
+    internal static McpServerOptions Options(CliHost host, ServerConnection? application)
+    {
+        var options = RecipeTools.Options(ServerConnection.WithoutToken(host));
+        if (application is null)
+            return options;
+
+        foreach (var tool in ServerTools.Create(application, host.Time))
+            options.ToolCollection!.Add(tool);
+
+        options.ServerInstructions = $"{ServerTools.Instructions}\n\n{options.ServerInstructions}";
+        return options;
     }
 }

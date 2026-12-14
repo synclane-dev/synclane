@@ -149,7 +149,7 @@ internal sealed partial class RecipeTools(CliHost host)
 
     public string Schema() => HttpRecipe.JsonSchema;
 
-    public string Guide() => Embedded("recipes.md");
+    public string Guide() => Documents.Read("recipes.md");
 
     public string ExplainError(
         [Description("The code, such as SL5106.")]
@@ -157,15 +157,12 @@ internal sealed partial class RecipeTools(CliHost host)
     {
         ArgumentNullException.ThrowIfNull(code);
         var wanted = code.Trim().ToUpperInvariant();
-        if (!ErrorCode().IsMatch(wanted))
+        if (!Documents.IsErrorCode(wanted))
             return $"'{code}' is not a SyncLane error code; codes look like SL5106.";
 
-        var row = Embedded("errors.md").Split('\n').FirstOrDefault(line => line.StartsWith($"| `{wanted}` |", StringComparison.Ordinal));
-        if (row is null)
-            return $"{wanted} is not a code this version knows. Newer versions add codes; see docs/errors.md in the repository.";
-
-        var cells = row.Split('|', StringSplitOptions.TrimEntries);
-        return $"{wanted} ({cells[2]})\nCause: {cells[3]}\nFix: {cells[4]}";
+        return Documents.Explain(wanted) is { } row
+            ? $"{wanted} ({row.Kind})\nCause: {row.Cause}\nFix: {row.Fix}"
+            : $"{wanted} is not a code this version knows. Newer versions add codes; see docs/errors.md in the repository.";
     }
 
     /// <summary>Replaces <c>$NAME</c> and <c>${NAME}</c> with the variable's value, where it is set; leaves the rest.</summary>
@@ -203,19 +200,9 @@ internal sealed partial class RecipeTools(CliHost host)
 
     private static string Failed(SyncError error) => $"Failed.\n{error}";
 
-    private static string Embedded(string name)
-    {
-        using var stream = typeof(RecipeTools).Assembly.GetManifestResourceStream($"SyncLane.Cli.{name}")!;
-        using var reader = new StreamReader(stream);
-        return reader.ReadToEnd();
-    }
-
     private static string Version() =>
         typeof(RecipeTools).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "0.0.0";
 
     [GeneratedRegex(@"\$\{?(?<name>[A-Za-z_][A-Za-z0-9_]*)\}?")]
     private static partial Regex Variable();
-
-    [GeneratedRegex(@"^SL\d{4}$")]
-    private static partial Regex ErrorCode();
 }

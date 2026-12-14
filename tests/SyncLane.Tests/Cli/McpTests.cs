@@ -42,6 +42,37 @@ public sealed class McpTests : IDisposable
     }
 
     [Fact]
+    public async Task A_running_application_adds_tools_that_only_read_and_the_recipe_tools_stay()
+    {
+        using var application = ServerConnection.Create(Host(), "https://app.example.com/synclane").Value!;
+        await using var session = await Session.StartAsync(Host(), application);
+
+        var tools = await session.Client.ListToolsAsync();
+        var added = tools.Where(tool => tool.Name is "synclane_status" or "synclane_owner").ToList();
+
+        Assert.Equal(8, tools.Count);
+        Assert.Equal(2, added.Count);
+        Assert.All(added, tool => Assert.True(tool.ProtocolTool.Annotations is { ReadOnlyHint: true, OpenWorldHint: true }));
+        Assert.Contains("These tools change nothing", session.Client.ServerInstructions);
+        Assert.Contains("environment variable", session.Client.ServerInstructions);
+    }
+
+    [Theory]
+    [InlineData(ServerConnection.TokenVariable)]
+    [InlineData("synclane_server_bearer")]
+    public async Task The_application_s_token_cannot_be_sent_to_an_address_the_conversation_gives(string variable)
+    {
+        // Windows reads variables whatever their case, so every spelling is tried as if the machine did.
+        var host = Host().Reading(name => name.Equals(ServerConnection.TokenVariable, StringComparison.OrdinalIgnoreCase) ? EnvironmentToken : null);
+        await using var session = await Session.StartAsync(host);
+
+        var text = await CallAsync(session, "synclane_init", new() { ["curl"] = $"curl -H 'Authorization: Bearer ${variable}' '{Url}'" });
+
+        Assert.DoesNotContain(EnvironmentToken, text);
+        Assert.All(_api.Seen, request => Assert.DoesNotContain(EnvironmentToken, request.Authorization ?? ""));
+    }
+
+    [Fact]
     public async Task Init_reads_a_token_written_as_a_variable_from_the_environment_and_never_returns_it()
     {
         await using var session = await Session.StartAsync(Host());
@@ -110,7 +141,7 @@ public sealed class McpTests : IDisposable
         using var error = new StringWriter();
         var host = new CliHost { Out = TextWriter.Null, Error = error, Directory = _folder.FullName };
 
-        var code = await McpCommand.RunAsync(host, "no-such-folder", CancellationToken.None);
+        var code = await McpCommand.RunAsync(host, "no-such-folder", null, CancellationToken.None);
 
         Assert.Equal(1, code);
         Assert.Contains(CliErrorCodes.FolderMissing, error.ToString());
@@ -167,11 +198,11 @@ public sealed class McpTests : IDisposable
 
         public McpClient Client { get; private set; }
 
-        public static async Task<Session> StartAsync(CliHost host)
+        public static async Task<Session> StartAsync(CliHost host, ServerConnection? application = null)
         {
             var toServer = new Pipe();
             var toClient = new Pipe();
-            var options = RecipeTools.Options(host);
+            var options = McpCommand.Options(host, application);
             var server = McpServer.Create(new StreamServerTransport(toServer.Reader.AsStream(), toClient.Writer.AsStream()), options);
             var session = new Session(server, null!);
             session.Client = await McpClient.CreateAsync(new StreamClientTransport(toServer.Writer.AsStream(), toClient.Reader.AsStream()));

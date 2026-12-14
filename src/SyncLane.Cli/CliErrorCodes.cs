@@ -47,4 +47,19 @@ public static class CliErrorCodes
 
     /// <summary>The recipe uses values of the owner, and <c>synclane test</c> was not given them.</summary>
     public const string OwnerValuesNeeded = "SL6014";
+
+    /// <summary>The address or the token <c>synclane mcp --server</c> was started with cannot be used.</summary>
+    public const string ServerSettingInvalid = "SL6015";
+
+    /// <summary>The application given to <c>synclane mcp --server</c> was not reached, or failed to answer.</summary>
+    public const string ServerUnreachable = "SL6016";
+
+    /// <summary>The application refused to let the server's token, or a request without one, read its monitor.</summary>
+    public const string ServerRefused = "SL6017";
+
+    /// <summary>The address given to <c>synclane mcp --server</c> answers, but not as SyncLane's monitor.</summary>
+    public const string ServerNotSyncLane = "SL6018";
+
+    /// <summary>The application's answer is larger than the tools read.</summary>
+    public const string ServerAnswerTooLarge = "SL6019";
 }

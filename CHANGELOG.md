@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+
+- An AI assistant can ask a running application what is wrong: `synclane mcp --server https://app.example.com/synclane` adds `synclane_status` and `synclane_owner`, which read the monitor `MapSyncLane` maps and start with the causes its numbers prove. They send only `GET`, take their token from `SYNCLANE_SERVER_BEARER`, and return codes, counts, keys and times, never error texts or owners' names. The application needs no new package. New codes `SL6015` to `SL6019`. See [Asking about a running application](docs/ai.md#asking-about-a-running-application) and D84.
+
 ### Fixed
 
 - `MapSyncLane` can be called more than once, for example a second time with `ReadOnly` and a policy of its own for readers who should only look. Before, the second call made every request of the application fail with "Duplicate endpoint name". The first mapping keeps its endpoint names (`SyncLane_Overview`); the second one's start with `SyncLane2_`. See [Watching it run](docs/monitoring.md).
