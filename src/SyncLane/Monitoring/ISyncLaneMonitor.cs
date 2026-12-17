@@ -62,8 +62,8 @@ public interface ISyncLaneMonitor
     Task<SyncResult<IReadOnlyList<InstanceInfo>>> GetInstancesAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Completed jobs, records, failed attempts and abandoned jobs per hour or day, for charts. The counts are kept for
-    /// 400 days, after the jobs themselves are deleted.
+    /// Completed jobs, records, failed attempts, abandoned jobs and the time pages took, per hour or day, for charts. The
+    /// counts are kept for 400 days, after the jobs themselves are deleted.
     /// </summary>
     Task<SyncResult<IReadOnlyList<VolumeBucket>>> GetVolumeAsync(VolumeQuery query, CancellationToken cancellationToken = default);
 

@@ -72,7 +72,7 @@ public static partial class SyncLaneEndpoints
         group.MapGet("/instances", GetInstancesAsync)
             .Produces<IReadOnlyList<InstanceInfo>>().WithName(names + "Instances").WithSummary("Every process of every application on the schema: alive, stopped, or gone without stopping.");
         group.MapGet("/volume", GetVolumeAsync)
-            .Produces<IReadOnlyList<VolumeBucket>>().WithName(names + "Volume").WithSummary("Completed jobs, records, failures and give-ups per hour or day.");
+            .Produces<IReadOnlyList<VolumeBucket>>().WithName(names + "Volume").WithSummary("Completed jobs, records, failures, give-ups and page times per hour or day.");
         group.MapGet("/jobs", GetJobsAsync)
             .Produces<PageOf<JobView>>().ProducesProblem(StatusCodes.Status400BadRequest).WithName(names + "Jobs").WithSummary("Jobs by queue, owner, status, type or a search of owner names and keys, newest first. Cursors of jobs are never shown.");
         group.MapGet("/jobs/owners", GetJobOwnersAsync)
@@ -181,9 +181,10 @@ public static partial class SyncLaneEndpoints
 
     private static async Task<IResult> GetVolumeAsync(
         ISyncLaneMonitor monitor, DateTimeOffset from, DateTimeOffset? to, string? queue, string? type, QueryEnum<VolumeUnit>? unit,
-        CancellationToken cancellationToken) =>
+        bool? byType, CancellationToken cancellationToken) =>
         Answer(await monitor.GetVolumeAsync(
-            new VolumeQuery { From = from, To = to, Queue = queue, Type = type, Unit = unit?.Value ?? VolumeUnit.Hour }, cancellationToken));
+            new VolumeQuery { From = from, To = to, Queue = queue, Type = type, Unit = unit?.Value ?? VolumeUnit.Hour, ByType = byType ?? false },
+            cancellationToken));
 
     private static async Task<IResult> GetJobsAsync(
         ISyncLane syncLane, string? queue, string? owner, QueryEnum<JobStatus>? status, string? type, string? search, int? limit, string? cursor,

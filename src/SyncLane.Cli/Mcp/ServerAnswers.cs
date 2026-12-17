@@ -256,6 +256,11 @@ internal sealed record VolumeAnswer
 {
     public required DateTimeOffset Start { get; init; }
 
+    /// <summary>Only in an answer by type, and only from an application that can give one.</summary>
+    public string? Queue { get; init; }
+
+    public string? Type { get; init; }
+
     public long Completed { get; init; }
 
     public long Records { get; init; }
@@ -263,4 +268,8 @@ internal sealed record VolumeAnswer
     public long Failures { get; init; }
 
     public long Abandoned { get; init; }
+
+    public long Pages { get; init; }
+
+    public TimeSpan PageTime { get; init; }
 }

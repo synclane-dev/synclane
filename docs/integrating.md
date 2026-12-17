@@ -594,6 +594,7 @@ The gates of [section 5](#5-prove-it), shorter: the project's tests pass unchang
 | --- | --- | --- |
 | An owner key that can change, such as a name | The owner's history loads again under the new key. | A stable id; the name goes in `JobOwner.Name`. |
 | An owner source whose filter leaves out an account that is still connected | Its data stands still and nothing fails. | `ListedAt` of `GetFreshnessAsync` says when the source last returned it ([step 10](#step-10-accounts-that-disconnect-or-leave)). |
+| Raising `Concurrency` because data gets later | When the API has become slow, it gets more requests at once and the cause stays. | First compare the time per page with last week's: `GetVolumeAsync` with `ByType` ([Watching it run](monitoring.md)). Raise `Concurrency` when pages take as long as before. |
 | Inserting records | A page that runs twice duplicates them. | Upsert by the record's id. |
 | A slice that takes hours for the biggest owner | A failure late in the slice repeats most of it. | A slice that finishes in minutes at the API's rate. |
 | Looping over all pages in one handler call | Nothing is saved until the end; a crash starts over. | Return after one page. |

@@ -44,6 +44,12 @@ internal sealed partial class ServerTools(ServerConnection server, TimeProvider 
     /// <summary>The monitor notes once a day that an owner is still listed, so a day without a note says nothing.</summary>
     private static readonly TimeSpan Unlisted = TimeSpan.FromDays(2);
 
+    /// <summary>The hours before the coming full one that count as now: the one that runs and the one before it.</summary>
+    private const int RecentHours = 2;
+
+    /// <summary>Fewer pages than this, now or before, are too few to call an average usual.</summary>
+    private const int EnoughPages = 5;
+
     private static readonly string[] Failing = ["abandoned", "deferred", "failed"];
     private static readonly string[] Statuses = [.. Failing, "pending", "running", "completed"];
 
@@ -97,7 +103,8 @@ internal sealed partial class ServerTools(ServerConnection server, TimeProvider 
         var pauses = server.GetAsync<IReadOnlyList<PauseAnswer>>("pauses", cancellationToken);
         var switches = server.GetAsync<IReadOnlyList<SwitchAnswer>>("switches", cancellationToken);
         var storage = server.GetAsync<StorageAnswer>("storage", cancellationToken);
-        await Task.WhenAll(overview, problems, instances, pauses, switches, storage);
+        var times = PageTimesAsync(null, cancellationToken);
+        await Task.WhenAll(overview, problems, instances, pauses, switches, storage, times);
 
         var queues = await overview;
         if (!queues.Succeeded)
@@ -105,7 +112,9 @@ internal sealed partial class ServerTools(ServerConnection server, TimeProvider 
 
         var unread = new List<string>();
         var report = new Report();
-        Queues(report, queues.Value!);
+        var pages = Read("page times", await times, unread) ?? [];
+        Queues(report, queues.Value!, pages);
+        Slower(report, pages);
         Problems(report, Read("problems", await problems, unread) ?? []);
         Instances(report, Read("instances", await instances, unread) ?? []);
         Switches(report, Read("switches", await switches, unread) ?? []);
@@ -135,7 +144,8 @@ internal sealed partial class ServerTools(ServerConnection server, TimeProvider 
             : server.GetAsync<PageAnswer<FreshnessAnswer>>("freshness", cancellationToken, ("search", owner), ("queue", queue), ("limit", limit));
         var overview = server.GetAsync<IReadOnlyList<QueueAnswer>>("overview", cancellationToken);
         var pauses = server.GetAsync<IReadOnlyList<PauseAnswer>>("pauses", cancellationToken);
-        await Task.WhenAll(exact, search, overview, pauses);
+        var times = PageTimesAsync(queue, cancellationToken);
+        await Task.WhenAll(exact, search, overview, pauses, times);
 
         var found = await exact is { Succeeded: true, Value.Items.Count: > 0 } byKey ? byKey : await search;
         if (!found.Succeeded)
@@ -162,6 +172,8 @@ internal sealed partial class ServerTools(ServerConnection server, TimeProvider 
             Owner(report, keys[index], [.. rows.Where(row => row.Owner == keys[index])], queues, paused);
             Budgets(report, keys[index], Read("budgets", budgets[index], unread) ?? []);
         }
+
+        Slower(report, [.. (Read("page times", await times, unread) ?? []).Where(page => rows.Any(row => row.Queue == page.Queue && row.Type == page.Type))]);
 
         if (found.Value.NextCursor is not null)
             report.Line("Rows", $"Only the first {MaxRows} were read; give a queue to see the rest.");
@@ -225,15 +237,15 @@ internal sealed partial class ServerTools(ServerConnection server, TimeProvider 
         CancellationToken cancellationToken = default)
     {
         // Whole days back from the coming full hour, since the counts are kept by the hour: the last one is 23 to 24 hours.
-        var now = time.GetUtcNow().ToUniversalTime();
-        var end = new DateTimeOffset(now.Year, now.Month, now.Day, now.Hour, 0, 0, TimeSpan.Zero).AddHours(1);
+        var end = NextHour();
         var start = end.AddDays(-DaysBefore - 1);
 
         var actions = server.GetAsync<PageAnswer<ActionAnswer>>(
             "actions", cancellationToken, ("queue", queue), ("owner", owner), ("limit", MaxListed.ToString(CultureInfo.InvariantCulture)));
         var volume = owner is null
-            ? server.GetAsync<IReadOnlyList<VolumeAnswer>>("volume", cancellationToken, ("from", start.ToString("O", CultureInfo.InvariantCulture)), ("queue", queue), ("unit", "hour"))
+            ? server.GetAsync<IReadOnlyList<VolumeAnswer>>("volume", cancellationToken, ("from", Asked(start)), ("queue", queue), ("unit", "hour"))
             : null;
+        var times = owner is null ? PageTimesAsync(queue, cancellationToken) : null;
         var done = await actions;
         var counted = volume is null ? null : await volume;
         if (!done.Succeeded && counted is not { Succeeded: true })
@@ -243,6 +255,8 @@ internal sealed partial class ServerTools(ServerConnection server, TimeProvider 
         var report = new Report();
         if (counted is not null && Read("volume", counted, unread) is { } hours)
             Volume(report, hours, end);
+        if (times is not null && Read("page times", await times, unread) is { } pages)
+            Slower(report, pages);
         if (Read("actions", done, unread) is { } page)
         {
             foreach (var action in page.Items)
@@ -311,13 +325,13 @@ internal sealed partial class ServerTools(ServerConnection server, TimeProvider 
     {
         var text = new StringBuilder($"job {job.Id}, {Clean(job.Type)} of {Named(job.Owner, job.OwnerName)} on {Clean(job.Queue)} ({Clean(job.Mode)})");
         if (job.Error is { } error)
-            text.Append(job.Status == "completed" ? ", failed before with " : ", ").Append(Code(error.Code));
+            text.Append(job.Status is "completed" or "running" or "pending" ? ", an earlier attempt ended with " : ", ").Append(Code(error.Code));
 
         text.Append(job.Status switch
         {
             "abandoned" => job.CompletedAt is { } given ? $", given up {At(given)}" : "",
             "completed" => job.CompletedAt is { } completed ? $", completed {At(completed)}{Took(", {0} after it first started", job.StartedAt, completed)}" : "",
-            "running" => (job.StartedAt is { } started ? $", first started {At(started)}{Took(", {0} of running so far", started, time.GetUtcNow())}" : "") + (job.HeartbeatAt is { } heard ? $", its worker last heard {At(heard)}" : ""),
+            "running" => (job.StartedAt is { } started ? $", running now; its first attempt started {At(started)}, which is not how long this one runs" : ", running now") + (job.HeartbeatAt is { } heard ? $", its worker last heard {At(heard)}" : ""),
             _ => $", due {At(job.NextRunAt)}"
         });
         if (job.AttemptCount > 0)
@@ -360,7 +374,7 @@ internal sealed partial class ServerTools(ServerConnection server, TimeProvider 
         _ => ""
     };
 
-    private void Queues(Report report, IReadOnlyList<QueueAnswer> queues)
+    private void Queues(Report report, IReadOnlyList<QueueAnswer> queues, IReadOnlyList<PageTimes> pages)
     {
         foreach (var queue in queues)
         {
@@ -373,9 +387,10 @@ internal sealed partial class ServerTools(ServerConnection server, TimeProvider 
                 report.Finding($"No live process takes the jobs of {name}, and {Some(waiting, "job")} waiting: the process that runs its workers is down, or they are switched off.");
             if (queue.Workers != 0 && queue.DueSince is { } since && time.GetUtcNow() - since > LongWait)
                 report.Finding($"Due jobs of {name} wait for a free slot or lane, the longest since {At(since)}, while {Some(queue.Running, "job")} run at once: more comes in " +
-                    "than they finish, so data gets later. Either each job takes long, as with an API that has become slow, or there are too few slots (Concurrency). These numbers do " +
-                    "not say which, and no failures does not rule out a slow API, since slow is not failed: synclane_jobs with status completed shows how long jobs take for how many " +
-                    "records, and the person can say whether that is usual.");
+                    "than they finish, so data gets later. " + (pages.Any(page => page.Queue == queue.Queue && page.IsSlower)
+                        ? "Its pages take longer than they did, as the line about pages says, so the same slots finish less."
+                        : "Either each job takes long, as with an API that has become slow, or there are too few slots (Concurrency). These numbers do not say which: pages of jobs " +
+                          "that still run are not counted yet, and slow is not failed, so neither an unchanged time per page nor the absence of failures rules out a slow API."));
             if (queue.Planners == 0 && queue.Owners > 0)
                 report.Finding($"No live process plans {name}, so its owners get no new jobs: the process that plans it is down, or its planner is switched off.");
             if (queue.Abandoned > 0)
@@ -387,6 +402,82 @@ internal sealed partial class ServerTools(ServerConnection server, TimeProvider 
                 $"{queue.Retrying} failed and retrying, {queue.Deferred} deferred, {queue.Abandoned} given up; last 24 hours {queue.CompletedLastDay} completed with " +
                 $"{queue.RecordsLastDay} records, {queue.FailuresLastDay} failed attempts; processes that run its jobs, each several at once: {Count(queue.Workers)}; that plan it: {Count(queue.Planners)}.");
         }
+    }
+
+    /// <summary>How long a page took lately and in the days before, per queue and job type, longest first.</summary>
+    private async Task<SyncResult<IReadOnlyList<PageTimes>>> PageTimesAsync(string? queue, CancellationToken cancellationToken)
+    {
+        var recent = NextHour().AddHours(-RecentHours);
+        var lately = server.GetAsync<IReadOnlyList<VolumeAnswer>>(
+            "volume", cancellationToken, ("from", Asked(recent)), ("queue", queue), ("unit", "hour"), ("byType", "true"));
+        var before = server.GetAsync<IReadOnlyList<VolumeAnswer>>(
+            "volume", cancellationToken, ("from", Asked(recent.AddDays(-DaysBefore))), ("to", Asked(recent)), ("queue", queue), ("unit", "day"), ("byType", "true"));
+        await Task.WhenAll(lately, before);
+        if (await lately is { Succeeded: false } failed)
+            return SyncResult<IReadOnlyList<PageTimes>>.Failure(failed.Errors);
+        if (await before is { Succeeded: false } failedToo)
+            return SyncResult<IReadOnlyList<PageTimes>>.Failure(failedToo.Errors);
+
+        // An application that does not count pages yet answers without a type or with no pages: then there is nothing to say.
+        var usual = (await before).Value!.ToLookup(bucket => (bucket.Queue, bucket.Type));
+        return SyncResult<IReadOnlyList<PageTimes>>.Success((await lately).Value!
+            .Where(bucket => bucket is { Queue: not null, Type: not null })
+            .GroupBy(bucket => (Queue: bucket.Queue!, Type: bucket.Type!))
+            .Select(group => new PageTimes(
+                group.Key.Queue, group.Key.Type,
+                group.Sum(bucket => bucket.Pages), group.Sum(bucket => bucket.PageTime.TotalSeconds),
+                usual[group.Key].Sum(bucket => bucket.Pages), usual[group.Key].Sum(bucket => bucket.PageTime.TotalSeconds)))
+            .Where(page => page.Pages > 0)
+            .OrderByDescending(page => page.Average)
+            .ToList());
+    }
+
+    /// <summary>
+    /// Names the job types whose pages take far longer than before, and gives the times of all. A page's time is all its
+    /// handler does, so what became slow is left open between the API, its rate limit and the application.
+    /// </summary>
+    private static void Slower(Report report, IReadOnlyList<PageTimes> pages)
+    {
+        var slower = pages.Where(page => page.IsSlower).ToList();
+        if (slower.Count > 0)
+            report.Finding($"Pages take far longer than in the days before: {string.Join("; ", slower.Take(10).Select(page =>
+                $"{Name(page)} {Seconds(page.Average)}, against {Seconds(page.Usual)}"))}{(slower.Count > 10 ? $"; and {slower.Count - 10} more" : "")}. The API answers more slowly, its rate " +
+                "limit makes requests wait, or the application's own work has become slow, such as saving to its database. These numbers do not say which of the three; the times of the " +
+                "requests in the application's own traces or logs do.");
+
+        foreach (var page in pages)
+            report.Line($"Time per page, last {RecentHours} hours", $"{Name(page)}: {Seconds(page.Average)} on average over {Some(page.Pages, "page")}; " +
+                (page.PagesBefore == 0 ? "no page was counted before." : $"{Seconds(page.Usual)} over {Some(page.PagesBefore, "page")} in the {DaysBefore} days before."));
+
+        static string Name(PageTimes page) => $"{Clean(page.Type)} on {Clean(page.Queue)}";
+    }
+
+    private static string Seconds(double seconds) => seconds switch
+    {
+        < 0.01 => "under 0.01 s",
+        < 10 => string.Create(CultureInfo.InvariantCulture, $"{seconds:0.##} s"),
+        < 120 => string.Create(CultureInfo.InvariantCulture, $"{seconds:0} s"),
+        _ => string.Create(CultureInfo.InvariantCulture, $"{seconds / 60:0} min")
+    };
+
+    /// <summary>The time to count back from, since the counts are kept by the hour.</summary>
+    private DateTimeOffset NextHour()
+    {
+        var now = time.GetUtcNow().ToUniversalTime();
+        return new DateTimeOffset(now.Year, now.Month, now.Day, now.Hour, 0, 0, TimeSpan.Zero).AddHours(1);
+    }
+
+    private static string Asked(DateTimeOffset at) => at.ToString("O", CultureInfo.InvariantCulture);
+
+    /// <summary>The pages of one job type lately and before, with the seconds they took together.</summary>
+    private sealed record PageTimes(string Queue, string Type, long Pages, double Time, long PagesBefore, double TimeBefore)
+    {
+        public double Average => Time / Pages;
+
+        public double Usual => PagesBefore == 0 ? 0 : TimeBefore / PagesBefore;
+
+        /// <summary>Three times as long and a second more: an API that answers in 90 ms instead of 30 delays nobody's data.</summary>
+        public bool IsSlower => Pages >= EnoughPages && PagesBefore >= EnoughPages && Average >= 3 * Usual && Average - Usual >= 1;
     }
 
     private void Problems(Report report, IReadOnlyList<ProblemAnswer> problems)

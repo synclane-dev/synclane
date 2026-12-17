@@ -249,6 +249,7 @@ internal sealed class MonitorStore(NpgsqlDataSource dataSource, MonitorSql sql)
     {
         await using var command = dataSource.CreateCommand(sql.Volume);
         command.Parameters.AddWithValue("unit", query.Unit == VolumeUnit.Day ? "day" : "hour");
+        command.Parameters.AddWithValue("by_type", query.ByType);
         command.Parameters.AddWithValue("from", query.From.ToUniversalTime());
         command.Parameters.AddWithValue("to", to.ToUniversalTime());
         command.Parameters.Add(Text("queue", query.Queue));
@@ -262,10 +263,14 @@ internal sealed class MonitorStore(NpgsqlDataSource dataSource, MonitorSql sql)
             buckets.Add(new VolumeBucket
             {
                 Start = reader.GetFieldValue<DateTimeOffset>(0),
-                Completed = reader.GetInt64(1),
-                Records = reader.GetInt64(2),
-                Failures = reader.GetInt64(3),
-                Abandoned = reader.GetInt64(4)
+                Queue = Text(reader, 1),
+                Type = Text(reader, 2),
+                Completed = reader.GetInt64(3),
+                Records = reader.GetInt64(4),
+                Failures = reader.GetInt64(5),
+                Abandoned = reader.GetInt64(6),
+                Pages = reader.GetInt64(7),
+                PageTime = TimeSpan.FromMilliseconds(reader.GetInt64(8))
             });
         }
 

@@ -69,7 +69,7 @@ internal sealed partial class JobRunner(
         catch (Exception exception)
         {
             activity?.AddException(exception);
-            return await FailAsync(queue, progress.Job, worker, exception, activity);
+            return await FailAsync(queue, progress, worker, exception, activity);
         }
         finally
         {
@@ -89,7 +89,9 @@ internal sealed partial class JobRunner(
 
             var started = time.GetTimestamp();
             var page = await RunPageAsync(queue, type, current, cancellationToken);
-            metrics.Page(queue.Name, type.Name, page.Processed, time.GetElapsedTime(started));
+            var took = time.GetElapsedTime(started);
+            metrics.Page(queue.Name, type.Name, page.Processed, took);
+            progress.Pages = progress.Pages.With(took);
 
             var cursor = string.IsNullOrEmpty(page.NextCursor) ? null : page.NextCursor;
             var now = time.GetUtcNow();
@@ -110,7 +112,7 @@ internal sealed partial class JobRunner(
         }
         while (current.Cursor is not null);
 
-        if (!await store.CompleteAsync(current, time.GetUtcNow(), cancellationToken))
+        if (!await store.CompleteAsync(current, time.GetUtcNow(), cancellationToken, progress.Pages))
             return JobOutcome.LeaseLost;
 
         LogCompleted(current.Id, current.Type, current.ProcessedCount);
@@ -167,8 +169,9 @@ internal sealed partial class JobRunner(
         }
     }
 
-    private async Task<string> FailAsync(QueueOptions queue, Job job, string worker, Exception exception, Activity? activity)
+    private async Task<string> FailAsync(QueueOptions queue, Progress progress, string worker, Exception exception, Activity? activity)
     {
+        var job = progress.Job;
         var now = time.GetUtcNow();
         if (FailurePolicy.Postponement(exception) is { } delay)
             return await PostponeAsync(job, worker, ErrorText.Describe(exception), now + delay, now);
@@ -180,7 +183,7 @@ internal sealed partial class JobRunner(
         if (FailurePolicy.IsThrottle(exception))
             metrics.Throttled(queue.Name, job.Type);
 
-        if (!await store.SettleAsync(job, outcome.Status, error, outcome.NextRunAt, now, CancellationToken.None))
+        if (!await store.SettleAsync(job, outcome.Status, error, outcome.NextRunAt, now, CancellationToken.None, progress.Pages))
         {
             LogLeaseLost(job.Id, job.Type, worker);
             return JobOutcome.LeaseLost;
@@ -240,10 +243,12 @@ internal sealed partial class JobRunner(
         return JobOutcome.Abandoned;
     }
 
-    /// <summary>The job as far as this run has taken it: the cursor saved last, and its attempt count since then.</summary>
+    /// <summary>The job as far as this run has taken it: the cursor saved last, its attempt count since then, and the pages run.</summary>
     private sealed class Progress(Job job)
     {
         public Job Job { get; set; } = job;
+
+        public PagesRun Pages { get; set; }
     }
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Job {JobId} ({JobType}) was stopped by a pause and waits for the resume, without using an attempt.")]

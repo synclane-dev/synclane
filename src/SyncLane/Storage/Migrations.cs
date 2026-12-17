@@ -28,6 +28,7 @@ internal static class Migrations
         new(19, "retention", Retention),
         new(20, "owners listed", OwnersListed),
         new(21, "jobs vacuum", JobsVacuum),
+        new(22, "page times", PageTimes),
     ];
 
     public static int Latest => All[^1].Version;
@@ -530,5 +531,17 @@ internal static class Migrations
             END IF;
         END
         $$;
+        """;
+
+    /// <summary>
+    /// How many pages the counted attempts finished and how long their handlers took for them, in milliseconds, next to
+    /// the other hourly counts, so a source that has become slow can be told from one that always was. Older instances do
+    /// not write them; the pages they run are not counted.
+    /// </summary>
+    private static string PageTimes(string schema) =>
+        $"""
+        ALTER TABLE {schema}.{JobSql.StatsTableName}
+            ADD COLUMN IF NOT EXISTS pages   bigint NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS page_ms bigint NOT NULL DEFAULT 0;
         """;
 }

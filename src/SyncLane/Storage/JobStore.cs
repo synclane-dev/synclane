@@ -323,21 +323,30 @@ internal sealed class JobStore(NpgsqlDataSource dataSource, JobSql sql) : IAsync
         _ => Hold.Lost
     };
 
-    public async Task<bool> CompleteAsync(Job lease, DateTimeOffset now, CancellationToken cancellationToken)
+    public async Task<bool> CompleteAsync(Job lease, DateTimeOffset now, CancellationToken cancellationToken, PagesRun pages = default)
     {
         await using var command = Held(sql.Complete, lease, now);
+        AddPages(command, pages);
         return await command.ExecuteScalarAsync(cancellationToken) is 1;
     }
 
     /// <summary>Ends an attempt that did not complete: failed, deferred or abandoned.</summary>
     public async Task<bool> SettleAsync(
-        Job lease, JobStatus status, string error, DateTimeOffset nextRunAt, DateTimeOffset now, CancellationToken cancellationToken)
+        Job lease, JobStatus status, string error, DateTimeOffset nextRunAt, DateTimeOffset now, CancellationToken cancellationToken,
+        PagesRun pages = default)
     {
         await using var command = Held(sql.Settle, lease, now);
+        AddPages(command, pages);
         command.Parameters.AddWithValue("status", JobText.Of(status));
         command.Parameters.AddWithValue("error", error);
         command.Parameters.AddWithValue("next_run_at", nextRunAt.ToUniversalTime());
         return await command.ExecuteScalarAsync(cancellationToken) is 1;
+    }
+
+    private static void AddPages(NpgsqlCommand command, PagesRun pages)
+    {
+        command.Parameters.AddWithValue("pages", pages.Count);
+        command.Parameters.AddWithValue("page_ms", (long)pages.Time.TotalMilliseconds);
     }
 
     /// <summary>Hands a job back untouched, because the worker is stopping. The attempt is not counted.</summary>
