@@ -334,13 +334,13 @@ public sealed class ServerToolsTests
     public async Task Jobs_of_one_status_are_asked_for_by_its_name_and_an_unknown_one_names_the_choices()
     {
         _api.Answer("jobs?status=running", """
-            { "items": [{ "id": 1, "queue": "q", "owner": "7", "type": "orders", "mode": "manual", "status": "running", "startedAt": "2026-12-14T11:00:00+00:00", "heartbeatAt": "2026-12-14T11:59:50+00:00" }], "nextCursor": "more" }
+            { "items": [{ "id": 1, "queue": "q", "owner": "7", "type": "orders", "mode": "manual", "status": "running", "error": "SL5109: no connection", "startedAt": "2026-12-14T11:00:00+00:00", "heartbeatAt": "2026-12-14T11:59:50+00:00" }], "nextCursor": "more" }
             """);
 
         var text = await Tools().JobsAsync(" Running ");
         var unknown = await Tools().JobsAsync("broken");
 
-        Assert.Contains("Running:\n- job 1, orders of 7 on q (manual), first started 2026-12-14 11:00 UTC (60 min ago), 60 min of running so far, its worker last heard 2026-12-14 11:59 UTC (now).", text);
+        Assert.Contains("Running:\n- job 1, orders of 7 on q (manual), an earlier attempt ended with SL5109, running now; its first attempt started 2026-12-14 11:00 UTC (60 min ago), which is not how long this one runs, its worker last heard 2026-12-14 11:59 UTC (now).", text);
         Assert.Contains("Only the newest 1 running jobs are listed", text);
         Assert.StartsWith("Failed.\nThe status is one of abandoned, deferred, failed, pending, running, completed", unknown);
         Assert.Single(_api.Seen);
@@ -386,6 +386,73 @@ public sealed class ServerToolsTests
         Assert.Contains("Needs attention:\n- Nothing.\n", tooYoung);
         Assert.Contains("against 80 a day in the 3 days before", young);
         Assert.Contains(_api.Seen, request => request.Url.EndsWith("volume?from=2026-12-06T13%3A00%3A00.0000000%2B00%3A00&unit=hour", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(10, "00:04:10", 200, "00:01:20", true)]
+    [InlineData(4, "00:01:40", 200, "00:01:20", false)]
+    [InlineData(10, "00:04:10", 4, "00:00:02", false)]
+    [InlineData(10, "00:00:09", 200, "00:00:10", false)]
+    [InlineData(10, "00:00:50", 200, "00:07:00", false)]
+    [InlineData(10, "1.03:46:40", 200, "00:01:20", true)]
+    public async Task Pages_that_take_far_longer_than_before_are_a_cause_when_there_are_enough_to_compare(
+        int pages, string took, int pagesBefore, string tookBefore, bool found)
+    {
+        _api.Answer("volume?from=2026-12-14T11%3A00%3A00.0000000%2B00%3A00", Times(("orders", pages, took), ("products", 20, "00:00:20")));
+        _api.Answer("volume?from=2026-12-07T11%3A00%3A00.0000000%2B00%3A00", Times(("orders", pagesBefore, tookBefore), ("products", 900, "00:15:00")));
+
+        var status = await Tools().StatusAsync();
+        var activity = await Tools().ActivityAsync();
+
+        Assert.All([status, activity], text =>
+        {
+            Assert.Equal(found, text.Split("\n\n")[1].Contains("Pages take far longer than in the days before: orders on shop.stores", StringComparison.Ordinal));
+            Assert.DoesNotContain("products on shop.stores 1 s, against", text);
+            Assert.Contains("- products on shop.stores: 1 s on average over 20 pages; 1 s over 900 pages in the 7 days before.", text);
+        });
+        Assert.Contains(_api.Seen, request => request.Url.EndsWith("&to=2026-12-14T11%3A00%3A00.0000000%2B00%3A00&unit=day&byType=true", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_queue_that_falls_behind_names_slower_pages_when_they_are_and_never_rules_a_slow_api_out()
+    {
+        _api.Answer("overview", """[{ "queue": "shop.stores", "owners": 3, "planners": 1, "workers": 1, "due": 6, "running": 4, "dueSince": "2026-12-14T11:20:00+00:00" }]""");
+        _api.Answer("volume?from=2026-12-07T11%3A00%3A00.0000000%2B00%3A00", Times(("orders", 200, "00:01:20")));
+
+        _api.Answer("volume?from=2026-12-14T11%3A00%3A00.0000000%2B00%3A00", Times(("orders", 10, "00:04:10")));
+        var slower = (await Tools().StatusAsync()).Split("\n\n")[1];
+        _api.Answer("volume?from=2026-12-14T11%3A00%3A00.0000000%2B00%3A00", Times(("orders", 10, "00:00:04")));
+        var asBefore = (await Tools().StatusAsync()).Split("\n\n")[1];
+
+        Assert.Contains("Its pages take longer than they did, as the line about pages says, so the same slots finish less.\n- Pages take far longer than in the days before: orders on shop.stores 25 s, against 0.4 s.", slower);
+        Assert.DoesNotContain("These numbers do not say which: pages of jobs", slower);
+        Assert.Contains("neither an unchanged time per page nor the absence of failures rules out a slow API", asBefore);
+        Assert.DoesNotContain("Pages take far longer", asBefore);
+    }
+
+    [Fact]
+    public async Task An_owner_s_answer_names_slower_pages_of_its_own_job_types_only()
+    {
+        _api.Answer("freshness?owner=7", Page(Row("7")));
+        _api.Answer("volume?from=2026-12-14T11%3A00%3A00.0000000%2B00%3A00", Times(("orders", 10, "00:04:10"), ("invoices", 10, "00:04:10")));
+        _api.Answer("volume?from=2026-12-07T11%3A00%3A00.0000000%2B00%3A00", Times(("orders", 200, "00:01:20"), ("invoices", 200, "00:01:20")));
+
+        var text = await Tools().OwnerAsync("7");
+
+        Assert.Contains("- Pages take far longer than in the days before: orders on shop.stores 25 s, against 0.4 s.", text);
+        Assert.DoesNotContain("invoices", text);
+    }
+
+    [Fact]
+    public async Task An_application_that_does_not_count_pages_yet_gets_no_time_per_page()
+    {
+        _api.Answer("volume", Volume(80, 80, 80, 80));
+
+        Assert.All([await Tools().StatusAsync(), await Tools().ActivityAsync()], text =>
+        {
+            Assert.DoesNotContain("Time per page", text);
+            Assert.DoesNotContain("Not read", text);
+        });
     }
 
     [Fact]
@@ -455,6 +522,9 @@ public sealed class ServerToolsTests
     /// <summary>Completed jobs per day, today first, with ten records each.</summary>
     private static string Volume(params int[] days) =>
         $"[{string.Join(',', days.Select((jobs, back) => $$"""{ "start": "{{Now.AddDays(-back).AddHours(-2):O}}", "completed": {{jobs}}, "records": {{jobs * 10}} }"""))}]";
+
+    private static string Times(params (string Type, int Pages, string Took)[] types) =>
+        $"[{string.Join(',', types.Select(type => $$"""{ "start": "{{Now.AddHours(-1):O}}", "queue": "shop.stores", "type": "{{type.Type}}", "pages": {{type.Pages}}, "pageTime": "{{type.Took}}" }"""))}]";
 
     private static string Page(params string[] rows) => $$"""{ "items": [{{string.Join(',', rows)}}], "nextCursor": null }""";
 

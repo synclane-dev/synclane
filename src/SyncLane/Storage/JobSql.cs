@@ -345,7 +345,7 @@ internal sealed class JobSql
         // Finishing a job also records how far its owner's data now reaches and counts it in its hour, in the same
         // statement: the monitor reads both without scanning jobs, and the counts outlive the rows clean-up deletes. A
         // manual job counts only when its window starts within what is complete, so it never hides a gap, and never past
-        // now.
+        // now. The pages are those of this attempt, added up by the worker, so a page costs no write here.
         Complete =
             $"""
             WITH done AS (
@@ -369,11 +369,12 @@ internal sealed class JobSql
                   AND (d.mode IN ('initial', 'recurring') OR (d.mode = 'manual' AND d.window_start <= c.completed_to))
             ),
             counted AS (
-                INSERT INTO {stats} AS s (queue, type, hour, completed, records, failures, abandoned)
-                SELECT queue, type, date_trunc('hour', @now::timestamptz, 'UTC'), 1, processed_count, 0, 0
+                INSERT INTO {stats} AS s (queue, type, hour, completed, records, failures, abandoned, pages, page_ms)
+                SELECT queue, type, date_trunc('hour', @now::timestamptz, 'UTC'), 1, processed_count, 0, 0, @pages, @page_ms
                 FROM done
                 ON CONFLICT (queue, type, hour) DO UPDATE
-                SET completed = s.completed + 1, records = s.records + excluded.records
+                SET completed = s.completed + 1, records = s.records + excluded.records,
+                    pages = s.pages + excluded.pages, page_ms = s.page_ms + excluded.page_ms
             )
             SELECT count(*)::int FROM done
             """;
@@ -393,11 +394,12 @@ internal sealed class JobSql
                 RETURNING queue, type, status
             ),
             counted AS (
-                INSERT INTO {stats} AS s (queue, type, hour, completed, records, failures, abandoned)
-                SELECT queue, type, date_trunc('hour', @now::timestamptz, 'UTC'), 0, 0, 1, (status = 'abandoned')::int
+                INSERT INTO {stats} AS s (queue, type, hour, completed, records, failures, abandoned, pages, page_ms)
+                SELECT queue, type, date_trunc('hour', @now::timestamptz, 'UTC'), 0, 0, 1, (status = 'abandoned')::int, @pages, @page_ms
                 FROM settled
                 ON CONFLICT (queue, type, hour) DO UPDATE
-                SET failures = s.failures + 1, abandoned = s.abandoned + excluded.abandoned
+                SET failures = s.failures + 1, abandoned = s.abandoned + excluded.abandoned,
+                    pages = s.pages + excluded.pages, page_ms = s.page_ms + excluded.page_ms
             )
             SELECT count(*)::int FROM settled
             """;

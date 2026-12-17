@@ -241,6 +241,26 @@ public class MonitorTests : PostgresTest
     }
 
     [PostgresFact]
+    public async Task Volume_adds_up_the_pages_of_attempts_that_completed_or_failed_and_tells_job_types_apart_when_asked()
+    {
+        await RunAsync("a", Noon.AddHours(-1), records: 10, JobStatus.Completed, pages: new PagesRun(3, TimeSpan.FromSeconds(6)));
+        await RunAsync("b", Noon.AddHours(-1), records: 0, JobStatus.Abandoned, pages: new PagesRun(1, TimeSpan.FromMilliseconds(250)));
+        await RunAsync("c", Noon.AddHours(-1), records: 5, JobStatus.Completed, type: "products", pages: new PagesRun(1, TimeSpan.FromSeconds(60)));
+        var monitor = Monitor();
+
+        var together = Assert.Single((await monitor.GetVolumeAsync(new VolumeQuery { From = Noon.AddHours(-6) })).GetValueOrThrow());
+        var apart = (await monitor.GetVolumeAsync(new VolumeQuery { From = Noon.AddHours(-6), ByType = true })).GetValueOrThrow();
+
+        Assert.Equal((null, null, 5L, TimeSpan.FromSeconds(66.25)), (together.Queue, together.Type, together.Pages, together.PageTime));
+        Assert.Equal(
+            [
+                new VolumeBucket { Start = Noon.AddHours(-1), Queue = Queue, Type = "orders", Completed = 1, Records = 10, Failures = 1, Abandoned = 1, Pages = 4, PageTime = TimeSpan.FromSeconds(6.25) },
+                new VolumeBucket { Start = Noon.AddHours(-1), Queue = Queue, Type = "products", Completed = 1, Records = 5, Pages = 1, PageTime = TimeSpan.FromSeconds(60) }
+            ],
+            apart);
+    }
+
+    [PostgresFact]
     public async Task Completing_a_job_and_marking_history_record_how_far_the_data_reaches()
     {
         await EnqueueAsync(Noon, Planned("a", windowStart: Noon.AddDays(-30), windowEnd: Noon.AddDays(-1), key: "w"));
@@ -287,17 +307,17 @@ public class MonitorTests : PostgresTest
             Microsoft.Extensions.Logging.Abstractions.NullLogger<SyncLaneMonitor>.Instance);
     }
 
-    private async Task RunAsync(string owner, DateTimeOffset at, int records, JobStatus outcome)
+    private async Task RunAsync(string owner, DateTimeOffset at, int records, JobStatus outcome, string type = "orders", PagesRun pages = default)
     {
-        await EnqueueAsync(at, Planned(owner, key: owner));
+        await EnqueueAsync(at, Planned(owner, key: owner, type: type));
         var job = (await LeaseAsync("w", at))!;
         if (records > 0)
             await Store.CheckpointAsync(job, "next", records, at, at.AddMinutes(5), CancellationToken.None);
 
         if (outcome == JobStatus.Completed)
-            await Store.CompleteAsync(job, at, CancellationToken.None);
+            await Store.CompleteAsync(job, at, CancellationToken.None, pages);
         else
-            await Store.SettleAsync(job, outcome, "JobAbandonedException: SL5106: refused", at, at, CancellationToken.None);
+            await Store.SettleAsync(job, outcome, "JobAbandonedException: SL5106: refused", at, at, CancellationToken.None, pages);
     }
 
     private Task<int> InsertCoverageAsync(string owner, string type, DateTimeOffset? completedTo, DateTimeOffset? completedAt) => ExecuteAsync(

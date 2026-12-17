@@ -270,6 +270,33 @@ public class RunnerTests : PostgresTest
         Assert.Equal(JobStatus.Completed, (await JobAsync(leased!.Id)).Status);
     }
 
+    [PostgresFact]
+    public async Task The_pages_an_attempt_finished_are_counted_with_the_time_they_took_also_when_it_fails_later()
+    {
+        var clock = new Stopwatch();
+        var failures = 1;
+        var handler = new ScriptedHandler((job, _) =>
+        {
+            clock.Now += TimeSpan.FromSeconds(job.Cursor is null ? 2 : 5);
+            return job.Cursor switch
+            {
+                null => Task.FromResult(new JobPage("2", 100)),
+                "2" when failures-- > 0 => throw new TimeoutException("No answer in 30 s."),
+                _ => Task.FromResult(new JobPage(null, 40))
+            };
+        });
+        await EnqueueAsync(Noon, Planned("a", key: "1"));
+
+        await Runner(handler, clock).RunAsync(Options<ScriptedHandler>(), (await LeaseAsync(Worker, Noon))!, Worker, CancellationToken.None);
+        var afterFailure = await CountedAsync();
+        await Runner(handler, clock).RunAsync(Options<ScriptedHandler>(), (await LeaseAsync(Worker, Noon.AddMinutes(10)))!, Worker, CancellationToken.None);
+
+        Assert.Equal("1 pages, 2000 ms", afterFailure);
+        Assert.Equal("2 pages, 7000 ms", await CountedAsync());
+
+        Task<string?> CountedAsync() => ScalarAsync<string>($"SELECT sum(pages) || ' pages, ' || sum(page_ms) || ' ms' FROM {Schema}.job_stats");
+    }
+
     private async Task<Job> RunAsync(ScriptedHandler handler, QueueOptions? queue = null, bool enqueue = true)
     {
         if (enqueue)
@@ -286,6 +313,18 @@ public class RunnerTests : PostgresTest
     {
         var services = new ServiceCollection().AddSingleton(handler).BuildServiceProvider();
         return new JobRunner(Store, new RunningJobs(), services.GetRequiredService<IServiceScopeFactory>(), time ?? _clock, new SyncLaneMetrics(), NullLogger<JobRunner>.Instance);
+    }
+
+    /// <summary>Stands at noon, and measures the time the test says has passed.</summary>
+    private sealed class Stopwatch : TimeProvider
+    {
+        public TimeSpan Now { get; set; }
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override DateTimeOffset GetUtcNow() => Noon;
+
+        public override long GetTimestamp() => Now.Ticks;
     }
 
     private static QueueOptions Options<THandler>(Action<QueueOptions>? tune = null) where THandler : class, IJobHandler =>

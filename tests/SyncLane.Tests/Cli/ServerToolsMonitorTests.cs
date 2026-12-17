@@ -52,6 +52,7 @@ public sealed class ServerToolsMonitorTests : PostgresTest
         Assert.Matches($@"skip job on 42 of {Queue}, job \d+ invoices; changed 1\.", activity);
         Assert.Contains($"requeue by code on {Queue}, another error; changed 1.", activity);
         Assert.Contains("1 job completed with 30 records", activity);
+        Assert.All([status, byKey, activity], text => Assert.Contains($"Pages take far longer than in the days before: orders on {Queue} 25 s, against 0.4 s.", text));
         Assert.All([jobs, activity], text => Assert.DoesNotContain("Not read", text));
         Assert.All([status, byKey, jobs, activity], text =>
         {
@@ -122,7 +123,8 @@ public sealed class ServerToolsMonitorTests : PostgresTest
         var requeued = await InsertRowAsync("43", JobMode.Manual, JobStatus.Failed, now, key: "four");
         await ExecuteAsync($"UPDATE {Schema}.jobs SET error = '{canary} words: and more' WHERE id = {requeued}");
         Assert.Equal(1, (await monitor.RequeueByCodeAsync(Queue, $"{canary} words", $"by {canary}")).Value);
-        await ExecuteAsync($"INSERT INTO {Schema}.job_stats (hour, queue, type, completed, records) VALUES (date_trunc('hour', now()), '{Queue}', 'orders', 1, 30)");
+        await ExecuteAsync($"INSERT INTO {Schema}.job_stats (hour, queue, type, completed, records, pages, page_ms) VALUES " +
+            $"(date_trunc('hour', now()), '{Queue}', 'orders', 1, 30, 10, 250000), (date_trunc('hour', now() - interval '2 days'), '{Queue}', 'orders', 0, 0, 200, 80000)");
         Assert.True((await monitor.PauseAsync(Queue, "42", $"reason {canary}", $"by {canary}")).Succeeded);
         Assert.True((await monitor.SetSwitchAsync("shop", null, true, null, $"reason {canary}", $"by {canary}")).Succeeded);
         return (canary, name);

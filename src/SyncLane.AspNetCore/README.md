@@ -16,7 +16,7 @@ app.MapSyncLane("/synclane").RequireAuthorization("ops");
 | GET | `/problems?queue=` | Failing and abandoned jobs grouped by error code |
 | GET | `/budgets?budget=&search=&includeTotal=&limit=&cursor=` | Rate budgets: learned rate, pause, last refusal; `search` finds budgets by name or key; `includeTotal=true` adds `total`, the number of matching buckets |
 | GET | `/instances` | Every process of every application on the schema: alive, stopped (with when) or gone |
-| GET | `/volume?from=&to=&queue=&type=&unit=hour` | Completed jobs, records, failures per hour or day |
+| GET | `/volume?from=&to=&queue=&type=&unit=hour&byType=` | Completed jobs, records, failures, and pages with the time they took, per hour or day; `byType=true` counts each queue and job type on its own |
 | GET | `/jobs?queue=&owner=&status=&type=&search=&limit=&cursor=` | Jobs, newest first, with each owner's name; `search` finds owners by name or key |
 | GET | `/jobs/owners?queues=&queues=&status=&type=&search=&limit=&cursor=&includeTotal=` | Each owner's jobs counted by status across the queues given (one `queues=` per queue, at least one), newest job first; `includeTotal=true` adds `total`, the number of owners |
 | GET | `/stream?queue=&owner=` | Server-sent events, one `job` event per created job or status change |

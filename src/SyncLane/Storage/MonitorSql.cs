@@ -667,13 +667,15 @@ internal sealed class MonitorSql
 
         Volume =
             $"""
-            SELECT date_trunc(@unit, hour, 'UTC'), sum(completed)::bigint, sum(records)::bigint, sum(failures)::bigint, sum(abandoned)::bigint
+            SELECT date_trunc(@unit, hour, 'UTC'), CASE WHEN @by_type THEN queue END, CASE WHEN @by_type THEN type END,
+                   sum(completed)::bigint, sum(records)::bigint, sum(failures)::bigint, sum(abandoned)::bigint,
+                   sum(pages)::bigint, sum(page_ms)::bigint
             FROM {stats}
             WHERE hour >= @from AND hour < @to
               AND (@queue::text IS NULL OR queue = @queue)
               AND (@type::text IS NULL OR type = @type)
-            GROUP BY 1
-            ORDER BY 1
+            GROUP BY 1, 2, 3
+            ORDER BY 1, 2, 3
             """;
     }
 

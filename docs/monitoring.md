@@ -16,7 +16,7 @@ How to see what SyncLane does: the monitor's questions, live changes, the HTTP e
 | `GetStorageAsync()` | How much room the tables take (PostgreSQL's estimates of rows, size, dead rows, last vacuum), each queue's oldest completed and abandoned job still kept and its owners the owner source has not listed for 90 days, and each application's latest clean-up: when, whether it finished, and what it deleted. Counts no table. |
 | `SetRetentionAsync(application, keepCompletedJobs, keepAbandonedJobs, reason)` | How long the application's clean-up keeps completed and abandoned jobs, over its settings and without a deploy; `null` goes back to the setting. Applied within the hour, logged with who and why. |
 | `GetSwitchesAsync()` | Each application and role: the switch an operator set, if any, how many of its live instances run workers and the planner, and how many run a version that ignores switches (`IgnoringSwitch`). |
-| `GetVolumeAsync(query)` | Completed jobs, records, failed attempts and abandoned jobs per hour or day, kept for 400 days. |
+| `GetVolumeAsync(query)` | Completed jobs, records, failed attempts, abandoned jobs, and the pages run with the time they took (`Pages`, `PageTime`), per hour or day, kept for 400 days. `ByType` counts each queue and job type on its own. |
 
 ```csharp
 var behind = await monitor.GetFreshnessAsync(new FreshnessQuery { Queue = "shops", Limit = 20 });
@@ -47,6 +47,22 @@ foreach (var owner in owners.Items)
 ```
 
 The counts are of the jobs still in the table. Completed recurring and manual jobs are deleted after `KeepCompletedJobs` (7 days by default), abandoned manual jobs after `KeepAbandonedJobs` (30 days) outside ordered queues, and initial jobs are kept, so `Completed` counts the completed recurring and manual jobs of that last week and every completed initial job; `GetVolumeAsync` counts completions for 400 days.
+
+An API that becomes slow fails nothing: jobs take longer, and data gets later. The time per page shows it. Compare one job type with itself, since some always take longer than others:
+
+```csharp
+var now = DateTimeOffset.UtcNow;
+var today = await monitor.GetVolumeAsync(new VolumeQuery { From = now.AddHours(-2), ByType = true });
+var week = await monitor.GetVolumeAsync(new VolumeQuery { From = now.AddDays(-7), To = now.AddHours(-2), Unit = VolumeUnit.Day, ByType = true });
+
+foreach (var type in today.Value!.Where(hour => hour.Pages > 0).GroupBy(hour => (hour.Queue, hour.Type)))
+    Console.WriteLine($"{type.Key}: {PerPage(type)} a page now, {PerPage(week.Value!.Where(day => (day.Queue, day.Type) == type.Key))} in the last week");
+
+static TimeSpan PerPage(IEnumerable<VolumeBucket> buckets) =>
+    buckets.Sum(bucket => bucket.Pages) is > 0 and var pages ? buckets.Aggregate(TimeSpan.Zero, (sum, bucket) => sum + bucket.PageTime) / pages : TimeSpan.Zero;
+```
+
+A page's time is all its handler does: waiting for the API and for its rate budget, and saving the records. The HTTP spans inside the page's span tell them apart. Pages are counted when their attempt completes or fails, so a job that still runs is not in it yet, and an attempt that was handed back (a stop, a pause, a rate budget that had to wait) leaves its pages out.
 
 `WatchAsync(queue?, owner?)` streams jobs as they are created and change status, from every instance, a moment after each change commits, so a live view or an alert needs no polling:
 
