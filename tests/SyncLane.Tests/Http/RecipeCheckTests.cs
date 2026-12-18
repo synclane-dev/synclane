@@ -1,7 +1,9 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Logging;
 using SyncLane.Http;
+using SyncLane.Tests.Support;
 
 namespace SyncLane.Tests.Http;
 
@@ -37,12 +39,55 @@ public class RecipeCheckTests
         var http = new HttpSourceOptions();
         http.Recipe("orders", Orders).WriteTo((_, _) => Task.CompletedTask);
 
-        await new RecipeCheck([options], new RecipeRegistry(http.Bindings)).StartingAsync(CancellationToken.None);
+        await new RecipeCheck([options], new RecipeRegistry(http.Bindings), NullLogger<RecipeCheck>.Instance).StartingAsync(CancellationToken.None);
+    }
+
+    [Theory]
+    [InlineData("""{ "type": "page", "param": "page", "size": 100 }""", 0, true)]
+    [InlineData("""{ "type": "offset", "param": "offset", "size": 100 }""", 10, true)]
+    [InlineData("""{ "type": "page", "param": "page", "size": 100 }""", 15, false)]
+    [InlineData("""{ "type": "cursor", "param": "cursor", "from": "$.next" }""", 0, false)]
+    public async Task Paging_by_number_over_windows_that_do_not_overlap_by_a_period_is_a_warning_that_names_overlap(
+        string pagination, int overlapMinutes, bool warned)
+    {
+        var options = new SyncLaneOptions().AddQueue("shops", queue => queue.Windowed<HttpRecipeHandler>("orders",
+            TimeSpan.FromDays(30), TimeSpan.FromDays(7), every: TimeSpan.FromMinutes(15), overlap: TimeSpan.FromMinutes(overlapMinutes)));
+        var http = new HttpSourceOptions();
+        http.Recipe("orders", $$"""{ "name": "test/orders", "request": { "url": "https://api.example.com/orders" }, "pagination": {{pagination}} }""")
+            .WriteTo((_, _) => Task.CompletedTask);
+        var logs = new LogLines();
+
+        await new RecipeCheck([options], new RecipeRegistry(http.Bindings), logs.For<RecipeCheck>()).StartingAsync(CancellationToken.None);
+
+        var warnings = logs.Lines.Where(line => line.Level == LogLevel.Warning).Select(line => line.Text).ToList();
+        if (!warned)
+        {
+            Assert.Empty(warnings);
+            return;
+        }
+
+        var warning = Assert.Single(warnings);
+        Assert.Contains("orders on queue shops", warning);
+        Assert.Contains("Set overlap to at least 00:15:00", warning);
+    }
+
+    [Fact]
+    public async Task Windows_without_a_period_are_read_once_and_need_no_overlap()
+    {
+        var options = new SyncLaneOptions().AddQueue("shops", queue => queue.Windowed<HttpRecipeHandler>("orders", TimeSpan.FromDays(30), TimeSpan.FromDays(7)));
+        var http = new HttpSourceOptions();
+        http.Recipe("orders", """{ "name": "test/orders", "request": { "url": "https://api.example.com/orders" }, "pagination": { "type": "page", "param": "page" } }""")
+            .WriteTo((_, _) => Task.CompletedTask);
+        var logs = new LogLines();
+
+        await new RecipeCheck([options], new RecipeRegistry(http.Bindings), logs.For<RecipeCheck>()).StartingAsync(CancellationToken.None);
+
+        Assert.Empty(logs.Lines);
     }
 
     [Fact]
     public async Task Without_the_engine_registered_there_is_nothing_to_compare()
     {
-        await new RecipeCheck([], new RecipeRegistry([])).StartingAsync(CancellationToken.None);
+        await new RecipeCheck([], new RecipeRegistry([]), NullLogger<RecipeCheck>.Instance).StartingAsync(CancellationToken.None);
     }
 }

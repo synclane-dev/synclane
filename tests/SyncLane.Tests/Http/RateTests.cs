@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging.Abstractions;
 using SyncLane.Http;
 
 namespace SyncLane.Tests.Http;
@@ -36,7 +37,7 @@ public class RateTests
         http.Recipe("orders", Recipe("""{ "budget": "shop" }""")).WriteTo((_, _) => Task.CompletedTask);
 
         var thrown = await Assert.ThrowsAsync<SyncLaneException>(() =>
-            new RecipeCheck([options], new RecipeRegistry(http.Bindings)).StartingAsync(CancellationToken.None));
+            new RecipeCheck([options], new RecipeRegistry(http.Bindings), NullLogger<RecipeCheck>.Instance).StartingAsync(CancellationToken.None));
 
         Assert.Equal(HttpErrorCodes.BudgetMissing, thrown.Error.Code);
     }

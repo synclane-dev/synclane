@@ -33,7 +33,7 @@ You declare each job type as one of two kinds.
 **Windowed**: a type that reads a range of time, like orders.
 
 - `initial` jobs that cover the range from the horizon to today in slices, newest first.
-- If `every` is set: one `recurring` job per period whose window starts where coverage ends (minus `overlap`) and ends at the time of planning.
+- If `every` is set: one `recurring` job per period whose window starts where coverage ends (minus `overlap`) and ends at the time of planning. When the API pages by number or offset, set `overlap` to at least `every`: records that change while a window is read move the ones after them, and only a second read finds the one skipped. A recipe that does so with less logs a warning at start-up.
 
 ```
 today    = midnight UTC of the current day
