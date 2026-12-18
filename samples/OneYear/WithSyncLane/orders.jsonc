@@ -1,0 +1,15 @@
+// The whole integration with the API of api.md. API_URL is replaced by the API's address when the contestant starts.
+{
+  "$schema": "https://raw.githubusercontent.com/synclane-dev/synclane/main/schemas/recipe.schema.json",
+  "name": "one-year/orders",
+  "request": {
+    "url": "API_URL/v1/accounts/{{owner.key}}/orders",
+    "query": { "updated_min": "{{window.start}}", "updated_max": "{{window.end}}" },
+    "allowHttp": true
+  },
+  "records": "$.orders",
+  "window": { "format": "iso8601" },
+  "pagination": { "type": "page", "param": "page", "size": 100, "sizeParam": "limit" },
+  "auth": { "type": "oauth2", "grant": "refreshToken", "tokenUrl": "API_URL/oauth/token", "clientAuth": "body", "credential": "shop" },
+  "rate": { "budget": "shop" }
+}

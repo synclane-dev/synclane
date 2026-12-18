@@ -3,6 +3,7 @@
     <Project Path="samples/Demo/Demo.csproj" />
     <Project Path="samples/LiveCheck/LiveCheck.csproj" />
     <Project Path="samples/LoadTest/LoadTest.csproj" />
+    <Project Path="samples/OneYear/OneYear.csproj" />
   </Folder>
   <Folder Name="/src/">
     <Project Path="src/SyncLane/SyncLane.csproj" />
