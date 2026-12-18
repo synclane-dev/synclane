@@ -87,7 +87,7 @@ public class EndToEndTests : PostgresTest
             var page = request.RequestUri!.Query.Split('=')[1];
             if (page == "2" && !failed)
             {
-                // A lost connection fails the attempt.
+                // A lost connection fails the attempt; a 503 would be sent again within the page.
                 failed = true;
                 throw new HttpRequestException(HttpRequestError.ConnectionError);
             }

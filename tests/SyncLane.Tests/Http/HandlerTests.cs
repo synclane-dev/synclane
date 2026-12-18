@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
@@ -101,12 +102,54 @@ public class HandlerTests
     [InlineData(HttpStatusCode.BadGateway)]
     [InlineData(HttpStatusCode.ServiceUnavailable)]
     [InlineData(HttpStatusCode.RequestTimeout)]
-    public async Task Answers_that_may_pass_are_retried(HttpStatusCode status)
+    public async Task Answers_that_may_pass_are_sent_again_twice_in_the_page_and_then_retried_with_the_queue_delay(HttpStatusCode status)
     {
-        var thrown = await Assert.ThrowsAsync<SyncLaneException>(() => RunAsync(FakeApi.Json("{}", status)));
+        var api = FakeApi.Json("{}", status);
+
+        var thrown = await Assert.ThrowsAsync<SyncLaneException>(() => RunAsync(api));
 
         Assert.Equal((HttpErrorCodes.ServerError, SyncErrorKind.Unavailable), (thrown.Error.Code, thrown.Error.Kind));
+        Assert.Equal(3, api.Requests.Count);
     }
+
+    [Fact]
+    public async Task A_503_that_passes_costs_the_page_nothing_but_a_moment()
+    {
+        var tries = 0;
+        var api = new FakeApi((_, _) => Task.FromResult(++tries == 1
+            ? FakeApi.Response(HttpStatusCode.ServiceUnavailable)
+            : FakeApi.Response(HttpStatusCode.OK, """{ "content": [{ "id": 1 }] }""")));
+
+        var page = await RunAsync(api);
+
+        Assert.Equal(new JobPage(null, 1), page);
+        Assert.Equal(2, api.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.NotImplemented, null)]
+    [InlineData(HttpStatusCode.HttpVersionNotSupported, null)]
+    [InlineData(HttpStatusCode.ServiceUnavailable, 120)]
+    public async Task An_answer_that_will_not_pass_soon_fails_the_attempt_at_once(HttpStatusCode status, int? retryAfter)
+    {
+        var api = new FakeApi((_, _) =>
+        {
+            var response = FakeApi.Response(status);
+            if (retryAfter is { } seconds)
+                response.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(seconds));
+
+            return Task.FromResult(response);
+        });
+
+        var thrown = await Assert.ThrowsAsync<SyncLaneException>(() => RunAsync(api));
+
+        Assert.Equal(HttpErrorCodes.ServerError, thrown.Error.Code);
+        Assert.Single(api.Requests);
+    }
+
+    [Fact]
+    public void A_page_is_sent_again_after_one_and_five_seconds_by_default() =>
+        Assert.Equal([TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(5)], new HttpSourceOptions().Pauses);
 
     [Fact]
     public async Task No_message_repeats_the_body_or_the_url()
@@ -242,12 +285,16 @@ public class HandlerTests
     {
         var services = new ServiceCollection();
         register?.Invoke(services);
-        services.AddSyncLaneHttp(configure ?? (http =>
+        services.AddSyncLaneHttp(http =>
         {
-            http.MaxResponseBytes = limit;
-            http.Timeout = timeout ?? TimeSpan.FromSeconds(5);
-            http.Recipe("orders", Orders).WriteTo((_, _) => Task.CompletedTask);
-        }));
+            http.Pauses = [TimeSpan.Zero, TimeSpan.Zero];
+            (configure ?? (http =>
+            {
+                http.MaxResponseBytes = limit;
+                http.Timeout = timeout ?? TimeSpan.FromSeconds(5);
+                http.Recipe("orders", Orders).WriteTo((_, _) => Task.CompletedTask);
+            }))(http);
+        });
         services.AddHttpClient(HttpSource.ClientName).ConfigurePrimaryHttpMessageHandler(() => api);
 
         await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });

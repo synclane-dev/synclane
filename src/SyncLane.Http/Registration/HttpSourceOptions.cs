@@ -31,6 +31,9 @@ public sealed class HttpSourceOptions
     /// <summary>The <c>User-Agent</c> sent when a recipe sets none. Some APIs refuse requests without one.</summary>
     public string UserAgent { get; set; } = $"SyncLane.Http/{typeof(HttpSourceOptions).Assembly.GetName().Version?.ToString(3)}";
 
+    /// <summary>The pauses before a page's request is sent again after a 408, 500, 502, 503 or 504; tests make them zero.</summary>
+    internal TimeSpan[] Pauses { get; set; } = [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(5)];
+
     internal IReadOnlyList<HttpRecipeBinding> Bindings => _bindings;
 
     internal Type? CredentialStore { get; private set; }

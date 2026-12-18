@@ -842,7 +842,8 @@ Every problem is reported before anything runs. `AddSyncLaneHttp` throws one `Sy
 | A budget's token is further away than `MaxBudgetWait` | The job gives its slot back without using an attempt and runs again when the token is due. Nothing is sent. | `SL4003` |
 | 401 to an OAuth 2.0 token kept from an earlier page | The token is renewed once and the page sent again. | |
 | 401, any other 403 | The job is abandoned at once. The same credentials will not work on the next try. | `SL5106` |
-| 408, 5xx | Retried with the queue's growing delay. | `SL5107` |
+| 408, 500, 502, 503, 504 | Sent again in the page after about one second, then five, or after a `Retry-After` of up to 30 seconds; each try draws from the rate budget. If the third answer is no better, or `Retry-After` asks for longer, the attempt fails and the job is retried with the queue's growing delay. One passing `503` costs a second, not the minute of a retry. | `SL5107` |
+| Other 5xx | Retried with the queue's growing delay. | `SL5107` |
 | No answer within `Timeout` | Retried. | `SL5108` |
 | DNS, connection, TLS or proxy failure | Retried. The message says which; the exception's own text is not kept. | `SL5109` |
 | 3xx | Abandoned. Redirects are not followed. | `SL5111` |
@@ -1926,7 +1927,7 @@ Recipes are checked when they are loaded, and every problem is reported at once.
 | `SL5104` | Configuration | The `records` path leads to an object or a value, not an array. | Point the path at the list itself. |
 | `SL5105` | Throttled | The API answered 429, or 403 with `Retry-After` or with a declared remaining header of 0. The job waits for `Retry-After`, cut to `MaxRetryAfter`, or for the reset the recipe's rate headers give, or for the queue's throttle delay. With a rate budget the job is postponed for the budget's pause and the attempt does not count. | Nothing, unless it keeps happening: then lower `Concurrency` or widen `every`. |
 | `SL5106` | Unauthorized | The API answered 401, or 403 without a sign of a spent limit. The job is abandoned at once: the same credentials will not work on the next try. | Fix the owner's credentials, then requeue. |
-| `SL5107` | Unavailable | The API answered 408 or a 5xx status. The job is retried with the queue's growing delay. | Nothing, unless it keeps happening. |
+| `SL5107` | Unavailable | The API answered 408 or a 5xx status. A 408, 500, 502, 503 or 504 was first sent again twice in the page. The job is retried with the queue's growing delay. | Nothing, unless it keeps happening. |
 | `SL5108` | Unavailable | The API did not answer within `Timeout`. The job is retried. | Ask for smaller pages, or raise `Timeout`. |
 | `SL5109` | Unavailable | The API could not be reached. The message says what failed: the host name, the connection, TLS, the proxy, or the HTTP exchange. The exception's own message is not kept, because it may hold the URL or a proxy's password. The job is retried. | Check the host name, the network and the proxy. |
 | `SL5110` | Configuration | The API answered another 4xx, such as 400, 404 or 422. Retrying would get the same answer, so the job is abandoned. | Compare the recipe with the API's documentation, then requeue. |
