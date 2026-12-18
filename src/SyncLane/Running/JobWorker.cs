@@ -26,6 +26,8 @@ internal sealed partial class JobWorker(
 {
     private readonly QueueSignals _signals = new();
 
+    private readonly FailureStreak _streak = new(time);
+
     private const double JitterShare = 0.25;
 
     private readonly string _host = identity.Id;
@@ -131,7 +133,10 @@ internal sealed partial class JobWorker(
             catch (Exception exception)
             {
                 leftBehind = true;
-                LogSlotFailed(exception, worker);
+                if (_streak.Failed())
+                    LogSlotFailed(exception, worker);
+                else
+                    LogSlotFailedAgain(exception, worker);
             }
 
             if (worked)
@@ -169,6 +174,9 @@ internal sealed partial class JobWorker(
     {
         var now = time.GetUtcNow();
         var job = await store.LeaseAsync(queue.Name, worker, now, now + queue.LeaseDuration, stopping, queue.Ordered);
+        if (_streak.Succeeded() is var (failures, lasted))
+            LogWorkingAgain(_host, failures, lasted);
+
         if (job is null)
             return false;
 
@@ -198,6 +206,12 @@ internal sealed partial class JobWorker(
     [LoggerMessage(Level = LogLevel.Warning, Message = "{Worker} stopped without handing back the job it could not finish recording. Another worker takes it over once its lease of {LeaseDuration} runs out.")]
     private partial void LogHandBackFailed(Exception exception, string worker, TimeSpan leaseDuration);
 
-    [LoggerMessage(Level = LogLevel.Error, Message = "{Worker} could not take or finish a job and waits before it tries again.")]
+    [LoggerMessage(Level = LogLevel.Error, Message = "{Worker} could not take or finish a job and waits before it tries again. Until a slot of this worker takes a job again, further failures are logged at Debug.")]
     private partial void LogSlotFailed(Exception exception, string worker);
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "{Worker} still could not take or finish a job.")]
+    private partial void LogSlotFailedAgain(Exception exception, string worker);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "SyncLane worker {Host} takes jobs again, after {Failures} failed tries over {Lasted}.")]
+    private partial void LogWorkingAgain(string host, int failures, TimeSpan lasted);
 }
