@@ -119,6 +119,35 @@ public class WorkerTests : PostgresTest
         Assert.Equal((JobStatus.Pending, (string?)null, 1, (string?)null), (job.Status, job.Cursor, job.AttemptCount, job.LeasedBy));
     }
 
+    [PostgresFact]
+    public async Task A_database_outage_is_logged_once_as_it_starts_and_once_as_it_ends()
+    {
+        var lines = new LogLines();
+        await RefuseEndsAsync();
+
+        using var host = Host(
+            services => services.AddSingleton<ILoggerProvider>(lines).AddSingleton(new Calls()),
+            queue =>
+            {
+                queue.LeaseDuration = TimeSpan.FromMinutes(10);
+                queue.Handle<OnePageHandler>("orders");
+            });
+
+        await host.StartAsync();
+        await host.Services.GetRequiredService<ISyncLane>()
+            .EnqueueAsync(new NewJob { Queue = Queue, Owner = new JobOwner("store-1"), Type = "orders" });
+        await lines.WaitForAsync(LogLevel.Debug, "still could not take or finish a job", Patience);
+        await ExecuteAsync($"DELETE FROM {Schema}.refuse_ends");
+        await lines.WaitForAsync(LogLevel.Information, "takes jobs again, after", Patience);
+        await WaitAsync(all => all.Single().Status == JobStatus.Completed);
+        await host.StopAsync();
+
+        var failures = lines.Lines.Where(line => line.Text.Contains("could not take or finish a job", StringComparison.Ordinal)).ToList();
+        Assert.Equal(1, failures.Count(line => line.Level == LogLevel.Error));
+        Assert.Contains(failures, line => line.Level == LogLevel.Debug);
+        Assert.Single(lines.Lines, line => line.Text.Contains("takes jobs again", StringComparison.Ordinal));
+    }
+
     /// <summary>
     /// Makes the database refuse every write that ends a running job, as a database that went away between the last page
     /// and the end of the attempt does, until the row in <c>refuse_ends</c> is deleted.
@@ -158,7 +187,7 @@ public class WorkerTests : PostgresTest
     private IHost Host(Action<IServiceCollection> register, Action<QueueOptions> configure, TimeSpan? poll = null)
     {
         var builder = Microsoft.Extensions.Hosting.Host.CreateApplicationBuilder();
-        builder.Logging.ClearProviders();
+        builder.Logging.ClearProviders().SetMinimumLevel(LogLevel.Debug);
         register(builder.Services);
 
         builder.Services.AddSyncLane(options =>
