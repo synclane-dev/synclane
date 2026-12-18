@@ -6,6 +6,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Added
 
+- A recipe can say how late its API shows a change, as `"window": { "lateBy": 60 }`, in seconds, from the API's documentation. A recurring windowed job type whose `overlap` is shorter logs a warning at start-up that names the setting: a change that shows up after its window was read is never read, unless it changes again. The one-year test left orders at an old version this way, with an overlap of 10 seconds against a documented delay of a minute. A value below 0 or above a day is `SL5025`. See [Changes that show up late](docs/recipes.md#changes-that-show-up-late) and D94.
 - A recipe that pages by `page` or `offset` over recurring windows whose `overlap` is shorter than `every` logs a warning at start-up that names the setting. A record that changes while such a window is read moves the records after it up a place, and the next page starts one late: the record skipped is never read again unless it changes. An `overlap` of at least `every` reads each record in two windows. See [Planning](docs/planning.md) and D90.
 - `JobTypeDescription` has `Every` and `Overlap`, so a package can see a job type's schedule in `SyncLaneOptions.Describe()`.
 

@@ -34,6 +34,7 @@ internal sealed partial class RecipeCheck(IEnumerable<SyncLaneOptions> engine, R
             throw new SyncLaneException(errors);
 
         WarnOfNumberedWindows(declared.Select(type => (type.Queue, type.Description)));
+        WarnOfLateChanges(declared.Select(type => (type.Queue, type.Description)));
         return Task.CompletedTask;
     }
 
@@ -50,6 +51,21 @@ internal sealed partial class RecipeCheck(IEnumerable<SyncLaneOptions> engine, R
             if (type is { Every: { } every, Overlap: { } overlap } && overlap < every
                 && recipes.TryGet(type.Name, out var binding) && binding.Recipe.Paginator is NumberedPagination)
                 LogNumberedWindow(type.Name, queue, overlap, every);
+        }
+    }
+
+    /// <summary>
+    /// A change that shows up late keeps the time it was made, so it lands in a window that may already have been read.
+    /// Only a window that starts at least that much before the last one ended reads it.
+    /// </summary>
+    private void WarnOfLateChanges(IEnumerable<(string Queue, JobTypeDescription Type)> declared)
+    {
+        foreach (var (queue, type) in declared)
+        {
+            if (type is { Every: not null, Overlap: { } overlap }
+                && recipes.TryGet(type.Name, out var binding) && binding.Recipe.Recipe.Window?.LateBy is { } seconds
+                && TimeSpan.FromSeconds(seconds) is var lateBy && overlap < lateBy)
+                LogLateChanges(type.Name, queue, lateBy, overlap);
         }
     }
 
@@ -73,4 +89,7 @@ internal sealed partial class RecipeCheck(IEnumerable<SyncLaneOptions> engine, R
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Job type {JobType} on queue {Queue} pages by number or offset over windows whose overlap, {Overlap}, is shorter than every, {Every}. A record that changes while a window is read moves the records after it up a place, and one of them can be skipped for good. Set overlap to at least {Every} in Windowed(...), so each record is read by two windows.")]
     private partial void LogNumberedWindow(string jobType, string queue, TimeSpan overlap, TimeSpan every);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Job type {JobType} on queue {Queue} reads a list in which a change can take {LateBy} to show up, as its recipe's window.lateBy says, but its windows overlap by {Overlap}. A change that shows up after the window it belongs to was read is never read, unless it changes again. Set overlap to at least {LateBy} in Windowed(...).")]
+    private partial void LogLateChanges(string jobType, string queue, TimeSpan lateBy, TimeSpan overlap);
 }

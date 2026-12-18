@@ -135,6 +135,14 @@ public sealed record HttpRecipeWindow
 {
     /// <summary>The format of <c>{{window.start}}</c> and <c>{{window.end}}</c>. Always in UTC.</summary>
     public WindowFormat Format { get; init; } = WindowFormat.Iso8601;
+
+    /// <summary>
+    /// How many seconds a change can take to appear in the API's list while keeping the time it was made, as the API's
+    /// documentation states it: <c>60</c> for "changes can take up to a minute to show up". A window read before then
+    /// misses the change, so a recurring job type whose overlap is shorter logs a warning at start-up. Leave it out
+    /// when the list is up to date as soon as a change is made.
+    /// </summary>
+    public int? LateBy { get; init; }
 }
 
 /// <summary>

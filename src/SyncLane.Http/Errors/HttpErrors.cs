@@ -50,6 +50,10 @@ internal static class HttpErrors
         HttpErrorCodes.WindowFormatUnknown, SyncErrorKind.Validation,
         $"Recipe '{recipe}': window.format '{format}' is not known. Use iso8601, unix, unixMilliseconds or date.");
 
+    public static SyncError WindowInvalid(string recipe, string field, string rule) => new(
+        HttpErrorCodes.WindowInvalid, SyncErrorKind.Validation,
+        $"Recipe '{recipe}': window.{field} {rule}. See the recipe's fields in docs/recipes.md.");
+
     public static SyncError MethodUnsupported(string recipe, string method) => new(
         HttpErrorCodes.MethodUnsupported, SyncErrorKind.Validation,
         $"Recipe '{recipe}': request.method '{method}' is not supported. Use GET or POST.");

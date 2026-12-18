@@ -54,7 +54,7 @@ How the rows translate:
 | Q4 | Do several owners share one set of credentials or one rate limit? | Owners that share a limit must share a lane and a budget key. | No: every owner has its own lane and key. |
 | Q5 | What rate limit does the API publish, per account? | It becomes the rate budget. | A generous ceiling with `start: 0.25`; the budget learns below it. |
 | Q6 | How much history is needed, and how many records does the largest owner have per month? | Sets `horizon` and `slice`. One slice is one job, the largest unit of work that cannot be split. | Horizon 30 days and slice 7 days for the trial; raise later, only the gap is fetched. |
-| Q7 | How fresh must the data be? Can records appear late, with an older date? Does the API page by number or offset? | Sets `every` and `overlap`. | `every` 15 minutes, `overlap` 10 minutes; `overlap` at least `every` when the API pages by number or offset. |
+| Q7 | How fresh must the data be? Can records appear late, with an older date (the API's documentation may say "changes can take up to a minute to show up")? Does the API page by number or offset? | Sets `every` and `overlap`, and a recipe's `window.lateBy`. | `every` 15 minutes, `overlap` 10 minutes; `overlap` at least the delay the documentation states, and at least `every` when the API pages by number or offset. |
 | Q8 | Is the API a plain JSON list, page by page, or does it need business logic (several calls per page, reports, GraphQL, an SDK the project already uses)? | Recipe or handler ([decision D1](#d1-handler-or-recipe)). | Handler, if in doubt. |
 | Q9 | Where do the records go: tables the project already has, or new ones? | The handler or the sink writes them. Writes must be upserts. | The project's own tables, through its own data layer. |
 | Q10 | Where are the API credentials stored today, and who refreshes them? | The handler's client or an `ICredentialStore` reads them from there. | Where they are today; SyncLane stores none. |
@@ -245,7 +245,7 @@ The rules of a handler:
 
 ### Step 4b. A recipe
 
-Write the recipe with `synclane init` from a curl that works, check it with `synclane test` (two pages, no database), and keep it in the project, for example `Sync/Recipes/orders.jsonc`. Then a credential store over the project's own storage:
+Write the recipe with `synclane init` from a curl that works, add `"window": { "lateBy": 60 }` when the API's documentation says a change can take up to a minute to show up in the list ([Q7](#2-questions-to-answer-first)), check it with `synclane test` (two pages, no database), and keep it in the project, for example `Sync/Recipes/orders.jsonc`. Then a credential store over the project's own storage:
 
 ```csharp
 public sealed class ShopCredentials(AppDb db) : ICredentialStore
@@ -299,7 +299,7 @@ builder.Services.AddSyncLane(builder.Configuration.GetSection("SyncLane"), lane 
 
 - A new queue's name starts with the application's name, so it cannot meet another application's on the schema. A queue that already runs keeps its name.
 - `Windowed`: history in slices back to `horizon`, newest first, then one job per `every` from where the data ends.
-- `overlap`: each recurring window starts this much before the last one ended. It catches records that appear late with an older date, and, when the API pages by number or offset, records that were skipped because others changed while the window was read: a record that leaves its place moves every later one up, and the next page starts a record late. For such an API, set `overlap` to at least `every`, so each record is read by two windows, even after a window that started late and so covered more than a period; a recipe that pages by number over windows with less logs a warning at start-up that says so.
+- `overlap`: each recurring window starts this much before the last one ended. It catches records that appear late with an older date, so set it to at least the delay the API's documentation states (a recipe with `window.lateBy` logs a warning at start-up when it is shorter), and, when the API pages by number or offset, records that were skipped because others changed while the window was read: a record that leaves its place moves every later one up, and the next page starts a record late. For such an API, set `overlap` to at least `every`, so each record is read by two windows, even after a window that started late and so covered more than a period; a recipe that pages by number over windows with less logs a warning at start-up that says so.
 - `Snapshot`: one job that reads everything, then one per `every`.
 - `Handle`: never planned; runs only when enqueued.
 - Each job type is a handler ([step 4a](#step-4a-a-handler)) or a recipe ([step 4b](#step-4b-a-recipe)), never both. A recipe's job type is declared with `HttpRecipeHandler` and has the recipe's name: `.Windowed<HttpRecipeHandler>("orders", ...)` for `http.Recipe("orders", ...)`.
@@ -598,6 +598,7 @@ The gates of [section 5](#5-prove-it), shorter: the project's tests pass unchang
 | An owner source whose filter leaves out an account that is still connected | Its data stands still and nothing fails. | `ListedAt` of `GetFreshnessAsync` says when the source last returned it ([step 10](#step-10-accounts-that-disconnect-or-leave)). |
 | Raising `Concurrency` because data gets later | When the API has become slow, it gets more requests at once and the cause stays. | First compare the time per page with last week's: `GetVolumeAsync` with `ByType` ([Watching it run](monitoring.md)). Raise `Concurrency` when pages take as long as before. |
 | Inserting records | A page that runs twice duplicates them. | Upsert by the record's id. |
+| `overlap` shorter than the delay the API's documentation states for changes to show up | A change that appears after its window was read is never read, unless it changes again. Nothing fails; the record stays old. | `overlap` at least the delay, and the delay in the recipe's `window.lateBy`. |
 | `overlap` shorter than `every` on an API that pages by number or offset | A record that changes while a window is read moves the later ones up, and one is skipped for good. Nothing fails. | `overlap` at least `every`. |
 | A slice that takes hours for the biggest owner | A failure late in the slice repeats most of it. | A slice that finishes in minutes at the API's rate. |
 | Looping over all pages in one handler call | Nothing is saved until the end; a crash starts over. | Return after one page. |
@@ -628,6 +629,7 @@ The gates of [section 5](#5-prove-it), shorter: the project's tests pass unchang
 - [ ] Every business rule is called from where it lived before, not copied.
 - [ ] Owner keys are stable; owners that share a limit share a lane and a budget key.
 - [ ] Every write is an upsert; a page run twice changes nothing.
+- [ ] `overlap` covers the delay the API's documentation states for changes to show up, and the recipe says it in `window.lateBy`.
 - [ ] Each handler returns after one page, uses the job's window and cursor, and throws the right exception for `429` and revoked access.
 - [ ] Budgets are declared in every process that calls the API.
 - [ ] No credential in code, recipes, configuration files, tests or cursors.

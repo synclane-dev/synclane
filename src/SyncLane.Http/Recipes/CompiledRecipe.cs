@@ -11,6 +11,9 @@ internal sealed partial class CompiledRecipe
 {
     private const string Unnamed = "(unnamed)";
 
+    /// <summary>A day: a list later than that is not one a window can wait for.</summary>
+    private const int MaxLateBy = 86_400;
+
     /// <summary>Headers a recipe may not set: they decide where and how the request travels, which is not the recipe's call.</summary>
     private static readonly HashSet<string> ReservedHeaders = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -161,6 +164,9 @@ internal sealed partial class CompiledRecipe
 
         if (recipe.Window is { } window && !Enum.IsDefined(window.Format))
             errors.Add(HttpErrors.WindowFormatUnknown(name, window.Format.ToString()));
+
+        if (recipe.Window?.LateBy is { } lateBy && lateBy is not (>= 0 and <= MaxLateBy))
+            errors.Add(HttpErrors.WindowInvalid(name, "lateBy", $"must be the seconds a change can take to show up, 0 to {MaxLateBy}, as the API's documentation states it"));
 
         var auth = AuthCompiler.Compile(name, recipe, ReservedHeaders, errors);
         var rate = CompiledRate.Compile(name, recipe.Rate, errors);
