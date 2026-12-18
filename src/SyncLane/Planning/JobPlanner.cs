@@ -65,6 +65,11 @@ internal static class JobPlanner
         if (seen.AbandonedFrom is { } missed && missed < start)
             start = missed;
 
+        // An overlap of at least the period asks for every record to be read in two windows. A window planned late is
+        // longer than the overlap, and the records its pages skipped would be read once, so this one reads it all again.
+        if (rule.Overlap >= every && seen.CoveredBefore is { } before && before < start)
+            start = before;
+
         if (IsBefore(seen.LastRecurringAt, period) && until > from)
             missing.Add(Planned(owner, type, JobMode.Recurring, new JobWindow(start, until), DedupKeys.Recurring(period)) with { Replaces = seen.Abandoned });
     }

@@ -29,6 +29,7 @@ internal static class Migrations
         new(20, "owners listed", OwnersListed),
         new(21, "jobs vacuum", JobsVacuum),
         new(22, "page times", PageTimes),
+        new(23, "coverage before", CoverageBefore),
     ];
 
     public static int Latest => All[^1].Version;
@@ -543,5 +544,16 @@ internal static class Migrations
         ALTER TABLE {schema}.{JobSql.StatsTableName}
             ADD COLUMN IF NOT EXISTS pages   bigint NOT NULL DEFAULT 0,
             ADD COLUMN IF NOT EXISTS page_ms bigint NOT NULL DEFAULT 0;
+        """;
+
+    /// <summary>
+    /// How far windows reached before the newest one, which is where the newest window's new part starts, so the next
+    /// window can read a stretched one again. Rows stay empty until their next window is planned, and an empty value
+    /// plans as before. Older instances do not write it; the value they leave is older, which reads more, not less.
+    /// </summary>
+    private static string CoverageBefore(string schema) =>
+        $"""
+        ALTER TABLE {schema}.{JobSql.CoverageTableName}
+            ADD COLUMN IF NOT EXISTS covered_before timestamptz;
         """;
 }
