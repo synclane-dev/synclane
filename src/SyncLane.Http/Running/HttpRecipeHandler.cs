@@ -48,7 +48,11 @@ public sealed class HttpRecipeHandler : IJobHandler
             throw new JobAbandonedException(HttpErrors.RecipeMissing(job.Queue, job.Type).ToString());
 
         var recipe = binding.Recipe;
-        var pageRequest = recipe.Paginator.Request(job.Cursor, _options.MaxPagesPerJob);
+
+        // A page saves its cursor and makes the attempt count one again, so a count above one with a cursor means the
+        // attempt that saved it failed or died afterwards.
+        var cursor = recipe.Paginator.Resume(job.Cursor, failedBefore: job.AttemptCount > 1);
+        var pageRequest = recipe.Paginator.Request(cursor, _options.MaxPagesPerJob);
         if (!pageRequest.Succeeded)
             throw new JobAbandonedException(string.Join("; ", pageRequest.Errors));
 
@@ -69,7 +73,7 @@ public sealed class HttpRecipeHandler : IJobHandler
             throw new SyncLaneException(records.Errors);
 
         // The next cursor is worked out before the sink runs, so a pagination that cannot go on writes nothing.
-        var next = recipe.Paginator.Next(job.Cursor, new PageAnswer(answer.Document.RootElement, records.Value, answer.Links, answer.Url));
+        var next = recipe.Paginator.Next(cursor, new PageAnswer(answer.Document.RootElement, records.Value, answer.Links, answer.Url));
         if (!next.Succeeded)
             throw new JobAbandonedException(string.Join("; ", next.Errors));
 

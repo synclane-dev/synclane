@@ -59,35 +59,40 @@ public class EndToEndTests : PostgresTest
         Assert.StartsWith($"JobAbandonedException: {HttpErrorCodes.Unauthorized}", job.Error);
     }
 
-    [PostgresFact]
-    public async Task A_paged_job_that_fails_halfway_continues_from_the_page_it_reached()
-    {
-        const string paged =
-            """
-            {
-              "name": "test/items",
-              "request": { "url": "https://api.example.com/items" },
-              "records": "$.items",
-              "pagination": { "type": "page", "param": "page", "size": 2 }
-            }
-            """;
-        var pages = new Dictionary<string, string>
+    private const string Paged =
+        """
         {
-            ["1"] = """{ "items": ["a", "b"] }""",
-            ["2"] = """{ "items": ["c", "d"] }""",
-            ["3"] = """{ "items": ["e"] }"""
+          "name": "test/items",
+          "request": { "url": "https://api.example.com/items" },
+          "records": "$.items",
+          "pagination": { "type": "page", "param": "page", "size": 2 }
+        }
+        """;
+
+    [PostgresFact]
+    public async Task A_paged_job_that_fails_halfway_starts_again_from_the_first_page_so_a_record_that_moved_is_not_skipped()
+    {
+        // While the job waits to try again, b changes and moves to the end of the list: c moves up to page 1. Going on
+        // from page 2 would never read c.
+        var before = new Dictionary<string, string> { ["1"] = """{ "items": ["a", "b"] }""" };
+        var after = new Dictionary<string, string>
+        {
+            ["1"] = """{ "items": ["a", "c"] }""",
+            ["2"] = """{ "items": ["d", "e"] }""",
+            ["3"] = """{ "items": ["b"] }"""
         };
-        var failedOnce = false;
+        var failed = false;
         var api = new FakeApi((request, _) =>
         {
             var page = request.RequestUri!.Query.Split('=')[1];
-            if (page == "2" && !failedOnce)
+            if (page == "2" && !failed)
             {
-                failedOnce = true;
-                return Task.FromResult(FakeApi.Response(HttpStatusCode.ServiceUnavailable));
+                // A lost connection fails the attempt.
+                failed = true;
+                throw new HttpRequestException(HttpRequestError.ConnectionError);
             }
 
-            return Task.FromResult(FakeApi.Response(HttpStatusCode.OK, pages[page]));
+            return Task.FromResult(FakeApi.Response(HttpStatusCode.OK, (failed ? after : before)[page]));
         });
         var written = new ConcurrentQueue<string>();
 
@@ -97,7 +102,7 @@ public class EndToEndTests : PostgresTest
                 written.Enqueue(record.GetString()!);
 
             return Task.CompletedTask;
-        }, paged);
+        }, Paged);
 
         await host.StartAsync();
         await host.Services.GetRequiredService<ISyncLane>()
@@ -105,10 +110,29 @@ public class EndToEndTests : PostgresTest
         var job = await WaitAsync(found => found.Status == JobStatus.Completed);
         await host.StopAsync();
 
-        Assert.Equal(["page=1", "page=2", "page=2", "page=3"], api.Requests.Select(request => request.RequestUri!.Query.TrimStart('?')));
-        Assert.Equal(["a", "b", "c", "d", "e"], written);
-        // The second run saved pages, so it is the job's first attempt since its last progress.
-        Assert.Equal((5L, 1), (job.ProcessedCount, job.AttemptCount));
+        Assert.Equal(["page=1", "page=2", "page=1", "page=2", "page=3"], api.Requests.Select(request => request.RequestUri!.Query.TrimStart('?')));
+        Assert.Equal(["a", "b", "c", "d", "e"], written.Distinct().Order());
+        Assert.Equal((7L, 1), (job.ProcessedCount, job.AttemptCount));
+    }
+
+    [PostgresFact]
+    public async Task A_page_that_always_fails_starts_the_job_again_only_once_and_still_uses_up_its_attempts()
+    {
+        var api = new FakeApi((request, _) => request.RequestUri!.Query == "?page=2"
+            ? throw new HttpRequestException(HttpRequestError.ConnectionError)
+            : Task.FromResult(FakeApi.Response(HttpStatusCode.OK, """{ "items": ["a", "b"] }""")));
+
+        using var host = Host(api, (_, _) => Task.CompletedTask, Paged);
+
+        await host.StartAsync();
+        await host.Services.GetRequiredService<ISyncLane>()
+            .EnqueueAsync(new NewJob { Queue = Queue, Owner = new JobOwner("shop-7"), Type = "orders" });
+        var job = await WaitAsync(found => found.Status == JobStatus.Abandoned);
+        await host.StopAsync();
+
+        Assert.Equal(2, api.Requests.Count(request => request.RequestUri!.Query == "?page=1"));
+        Assert.Equal("2r", job.Cursor);
+        Assert.StartsWith($"SyncLaneException: {HttpErrorCodes.Unreachable}", job.Error);
     }
 
     private IHost Host(FakeApi api, Func<RecordPage, CancellationToken, Task> sink, string recipe = Orders)

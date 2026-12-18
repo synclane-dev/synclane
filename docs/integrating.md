@@ -235,6 +235,7 @@ The rules of a handler:
 - **Upsert, never insert.** A page can run twice after a crash (at least once, not exactly once).
 - **Read the window and the cursor from the job:** `WindowStart` and `WindowEnd` (`null` for a snapshot), `Cursor` (`null` on the first page).
 - **Put no credential in the cursor.** It is stored in the table.
+- **If the API pages by number or offset, start again from the first page after a failed attempt.** `job.AttemptCount > 1` with a `Cursor` means the attempt that saved it failed: records that changed since then have moved, and going on from page 5 skips the ones that moved up. Start again once, and mark the cursor so a page that always fails does not start the job again each time. Recipes do this for you. A cursor the API returned points at a record and stays good.
 - **Draw a token before every request** when the API has a rate limit, with the same budget name everywhere that calls it, the web process included.
 - **Say what happened** with the three exceptions: `JobPostponedException` to wait without using an attempt, `JobThrottledException` when there is no budget, `JobAbandonedException` when a retry cannot help. Any other exception is a failure that is retried with backoff.
 - **Pass the cancellation token on**, and do not catch `OperationCanceledException`.
