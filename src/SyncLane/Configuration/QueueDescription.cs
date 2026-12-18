@@ -8,4 +8,11 @@ public sealed record QueueDescription(string Name, IReadOnlyList<JobTypeDescript
 /// <summary>A declared job type as packages and tools see it.</summary>
 /// <param name="Name">The job type, as written to the <c>type</c> column.</param>
 /// <param name="Handler">The handler that runs its pages.</param>
-public sealed record JobTypeDescription(string Name, Type Handler);
+public sealed record JobTypeDescription(string Name, Type Handler)
+{
+    /// <summary>How often the planner adds a job of this type, or <c>null</c> when it adds none on a schedule.</summary>
+    public TimeSpan? Every { get; init; }
+
+    /// <summary>For a windowed type, how far each recurring window starts before the last one ended; otherwise <c>null</c>.</summary>
+    public TimeSpan? Overlap { get; init; }
+}

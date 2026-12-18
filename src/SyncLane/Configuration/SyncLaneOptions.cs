@@ -102,14 +102,18 @@ public sealed partial class SyncLaneOptions
     internal IReadOnlyList<QueueOptions> Queues => _queues;
 
     /// <summary>
-    /// What has been declared: every queue and its job types with their handlers. A copy, so reading it can never change
+    /// What has been declared: every queue and its job types with their handlers and schedules. A copy, so reading it can never change
     /// a setting. Packages use it to check at start-up that what they need is declared.
     /// </summary>
     public IReadOnlyList<QueueDescription> Describe() =>
         _queues
             .Select(queue => new QueueDescription(
                 queue.Name,
-                queue.Types.Select(type => new JobTypeDescription(type.Name, type.Handler)).ToList()))
+                queue.Types.Select(type => new JobTypeDescription(type.Name, type.Handler)
+                {
+                    Every = type.Rule?.Every,
+                    Overlap = (type.Rule as Planning.WindowedRule)?.Overlap
+                }).ToList()))
             .ToList();
 
     /// <summary>The declared rate budgets. A copy, so reading it can never change a setting.</summary>

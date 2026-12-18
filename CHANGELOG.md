@@ -4,6 +4,11 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+
+- A recipe that pages by `page` or `offset` over recurring windows whose `overlap` is shorter than `every` logs a warning at start-up that names the setting. A record that changes while such a window is read moves the records after it up a place, and the next page starts one late: the record skipped is never read again unless it changes. An `overlap` of at least `every` reads each record in two windows. See [Planning](docs/planning.md) and D90.
+- `JobTypeDescription` has `Every` and `Overlap`, so a package can see a job type's schedule in `SyncLaneOptions.Describe()`.
+
 ### Changed
 
 - A recipe sends a page again when the API answers 408, 500, 502, 503 or 504: after about one second, then five, or after a `Retry-After` of up to 30 seconds, each try drawing from the rate budget. Only when the third answer is no better does the attempt fail and wait for the queue's retry delay, a minute at first. In the one-year test, a `503` in a hundred requests held an account's changes back by more than two minutes at the 99th percentile. Other 5xx, timeouts and network errors are retried as before. See [How answers become outcomes](docs/recipes.md#how-answers-become-outcomes) and D89.

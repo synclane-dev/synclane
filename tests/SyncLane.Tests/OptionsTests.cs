@@ -100,6 +100,19 @@ public class OptionsTests
     }
 
     [Fact]
+    public void The_description_gives_each_job_type_its_period_and_a_windowed_one_its_overlap()
+    {
+        var options = new SyncLaneOptions().AddQueue("stores", queue => queue
+            .Windowed<OrderHandler>("orders", TimeSpan.FromDays(30), TimeSpan.FromDays(7), every: TimeSpan.FromMinutes(15), overlap: TimeSpan.FromMinutes(5))
+            .Snapshot<ProductHandler>("products", every: TimeSpan.FromHours(1)));
+
+        var types = Assert.Single(options.Describe()).JobTypes;
+
+        Assert.Equal((TimeSpan.FromMinutes(15), TimeSpan.FromMinutes(5)), (types[0].Every, types[0].Overlap));
+        Assert.Equal((TimeSpan.FromHours(1), (TimeSpan?)null), (types[1].Every, types[1].Overlap));
+    }
+
+    [Fact]
     public void Configuration_errors_carry_their_code()
     {
         var failure = Assert.Throws<SyncLaneException>(() => new ServiceCollection().AddSyncLane(options =>

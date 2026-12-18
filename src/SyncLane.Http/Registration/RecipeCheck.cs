@@ -1,12 +1,14 @@
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 
 namespace SyncLane.Http;
 
 /// <summary>
 /// Compares the recipes with the declared job types and rate budgets before any hosted service starts, so a missing or
-/// misspelt recipe or budget stops the application at start-up instead of failing jobs later.
+/// misspelt recipe or budget stops the application at start-up instead of failing jobs later. A combination that runs
+/// but can lose records is a warning.
 /// </summary>
-internal sealed class RecipeCheck(IEnumerable<SyncLaneOptions> engine, RecipeRegistry recipes) : IHostedLifecycleService
+internal sealed partial class RecipeCheck(IEnumerable<SyncLaneOptions> engine, RecipeRegistry recipes, ILogger<RecipeCheck> logger) : IHostedLifecycleService
 {
     public Task StartingAsync(CancellationToken cancellationToken)
     {
@@ -16,7 +18,7 @@ internal sealed class RecipeCheck(IEnumerable<SyncLaneOptions> engine, RecipeReg
         var declared = options.Describe()
             .SelectMany(queue => queue.JobTypes
                 .Where(type => type.Handler == typeof(HttpRecipeHandler))
-                .Select(type => (Queue: queue.Name, Type: type.Name)))
+                .Select(type => (Queue: queue.Name, Type: type.Name, Description: type)))
             .ToList();
 
         var errors = declared
@@ -28,7 +30,27 @@ internal sealed class RecipeCheck(IEnumerable<SyncLaneOptions> engine, RecipeReg
             .Concat(BudgetsMissing(options))
             .ToList();
 
-        return errors.Count == 0 ? Task.CompletedTask : throw new SyncLaneException(errors);
+        if (errors.Count > 0)
+            throw new SyncLaneException(errors);
+
+        WarnOfNumberedWindows(declared.Select(type => (type.Queue, type.Description)));
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// A page number points at a place in a list, not at a record. When a record of the window changes while the job
+    /// pages, it leaves its place and the records after it move up, so the next page starts one late and a record is
+    /// skipped; unless it changes again, no later window reads it. A window that starts an <c>every</c> earlier reads
+    /// each record a second time, a period later, which closes that hole.
+    /// </summary>
+    private void WarnOfNumberedWindows(IEnumerable<(string Queue, JobTypeDescription Type)> declared)
+    {
+        foreach (var (queue, type) in declared)
+        {
+            if (type is { Every: { } every, Overlap: { } overlap } && overlap < every
+                && recipes.TryGet(type.Name, out var binding) && binding.Recipe.Paginator is NumberedPagination)
+                LogNumberedWindow(type.Name, queue, overlap, every);
+        }
     }
 
     private IEnumerable<SyncError> BudgetsMissing(SyncLaneOptions options)
@@ -48,4 +70,7 @@ internal sealed class RecipeCheck(IEnumerable<SyncLaneOptions> engine, RecipeReg
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
     public Task StoppedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Job type {JobType} on queue {Queue} pages by number or offset over windows whose overlap, {Overlap}, is shorter than every, {Every}. A record that changes while a window is read moves the records after it up a place, and one of them can be skipped for good. Set overlap to at least {Every} in Windowed(...), so each record is read by two windows.")]
+    private partial void LogNumberedWindow(string jobType, string queue, TimeSpan overlap, TimeSpan every);
 }
