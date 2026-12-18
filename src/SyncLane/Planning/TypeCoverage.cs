@@ -22,4 +22,10 @@ internal sealed record TypeCoverage(
     IReadOnlyList<long>? Abandoned = null)
 {
     public static readonly TypeCoverage None = new(false, null, null, false, false, null, null);
+
+    /// <summary>
+    /// How far the windows reached before the newest one was planned: where the newest window's new part starts. Empty
+    /// until a second window is planned, and for summaries an older version wrote.
+    /// </summary>
+    public DateTimeOffset? CoveredBefore { get; init; }
 }

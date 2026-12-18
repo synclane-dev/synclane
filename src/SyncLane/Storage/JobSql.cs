@@ -88,7 +88,8 @@ internal sealed class JobSql
 
         // Planning facts are fixed when a job is created, so the statement that creates jobs also keeps the summary the
         // planner reads. Proposals that already exist are counted too: a job an older instance inserted during a rolling
-        // deploy reaches the summary the next time it is proposed.
+        // deploy reaches the summary the next time it is proposed. covered_before is the newest end short of covered_to,
+        // so it moves only when covered_to does.
         string Summarize() =>
             $"""
             existing AS (
@@ -99,25 +100,30 @@ internal sealed class JobSql
             ),
             summarized AS (
                 INSERT INTO {coverage} AS c
-                    (queue, owner, type, has_initial, initial_from, covered_to, last_planned_at, last_recurring_at,
-                     completed_to, completed_at)
+                    (queue, owner, type, has_initial, initial_from, covered_to, covered_before, last_planned_at,
+                     last_recurring_at, completed_to, completed_at)
                 SELECT @queue, s.owner, s.type,
                        bool_or(s.mode = 'initial'),
                        min(s.window_start) FILTER (WHERE s.mode = 'initial'),
                        max(s.window_end),
+                       max(s.window_end) FILTER (WHERE s.window_end < s.newest),
                        max(s.created_at),
                        max(s.created_at) FILTER (WHERE s.mode = 'recurring'),
                        max(s.window_end) FILTER (WHERE s.status = 'completed'),
                        max(s.completed_at) FILTER (WHERE s.status = 'completed')
-                FROM (SELECT owner, type, mode, status, window_start, window_end, created_at, completed_at FROM inserted
-                      UNION ALL
-                      SELECT owner, type, mode, status, window_start, window_end, created_at, completed_at FROM existing) AS s
-                WHERE s.mode IN ('initial', 'recurring')
+                FROM (SELECT u.*, max(u.window_end) OVER (PARTITION BY u.owner, u.type) AS newest
+                      FROM (SELECT owner, type, mode, status, window_start, window_end, created_at, completed_at FROM inserted
+                            UNION ALL
+                            SELECT owner, type, mode, status, window_start, window_end, created_at, completed_at FROM existing) AS u
+                      WHERE u.mode IN ('initial', 'recurring')) AS s
                 GROUP BY s.owner, s.type
                 ON CONFLICT (queue, owner, type) DO UPDATE
                 SET has_initial = c.has_initial OR excluded.has_initial,
                     initial_from = LEAST(c.initial_from, excluded.initial_from),
                     covered_to = GREATEST(c.covered_to, excluded.covered_to),
+                    covered_before = CASE WHEN excluded.covered_to > c.covered_to OR c.covered_to IS NULL
+                                          THEN GREATEST(c.covered_to, excluded.covered_before)
+                                          ELSE c.covered_before END,
                     last_planned_at = GREATEST(c.last_planned_at, excluded.last_planned_at),
                     last_recurring_at = GREATEST(c.last_recurring_at, excluded.last_recurring_at),
                     completed_to = GREATEST(c.completed_to, excluded.completed_to),
@@ -502,6 +508,7 @@ internal sealed class JobSql
                    c.has_initial,
                    c.initial_from,
                    c.covered_to,
+                   c.covered_before,
                    coalesce(o.any_outstanding, false),
                    coalesce(o.recurring_outstanding, false),
                    c.last_planned_at,

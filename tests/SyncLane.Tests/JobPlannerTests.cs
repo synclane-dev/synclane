@@ -90,6 +90,33 @@ public class JobPlannerTests
     }
 
     [Fact]
+    public void A_window_planned_late_is_read_again_by_the_next_one_when_the_overlap_asks_for_two_reads()
+    {
+        var queue = Queue(options => options.Windowed<OrderHandler>(
+            "orders", TimeSpan.FromDays(60), TimeSpan.FromDays(30), every: TimeSpan.FromMinutes(15), overlap: TimeSpan.FromMinutes(15)));
+        var stretched = Covered(to: Today.AddHours(14), lastRecurringAt: Today.AddHours(14)) with { CoveredBefore = Today.AddHours(13) };
+        var onTime = stretched with { CoveredBefore = Today.AddHours(13).AddMinutes(48) };
+
+        var again = Assert.Single(JobPlanner.Plan(queue, Owner, _ => stretched, Now));
+        var next = Assert.Single(JobPlanner.Plan(queue, Owner, _ => onTime, Now));
+
+        Assert.Equal(Today.AddHours(13), again.WindowStart);
+        Assert.Equal(Today.AddHours(13).AddMinutes(45), next.WindowStart);
+    }
+
+    [Fact]
+    public void A_window_planned_late_is_not_read_again_when_the_overlap_is_shorter_than_the_period()
+    {
+        var queue = Queue(options => options.Windowed<OrderHandler>(
+            "orders", TimeSpan.FromDays(60), TimeSpan.FromDays(30), every: TimeSpan.FromMinutes(15), overlap: TimeSpan.FromMinutes(5)));
+        var stretched = Covered(to: Today.AddHours(14), lastRecurringAt: Today.AddHours(14)) with { CoveredBefore = Today.AddHours(13) };
+
+        var next = Assert.Single(JobPlanner.Plan(queue, Owner, _ => stretched, Now));
+
+        Assert.Equal(Today.AddHours(14).AddMinutes(-5), next.WindowStart);
+    }
+
+    [Fact]
     public void A_period_is_planned_once()
     {
         var queue = Queue(options => options.Windowed<OrderHandler>(

@@ -74,6 +74,38 @@ public class PlanningTests : PostgresTest
     }
 
     [PostgresFact]
+    public async Task A_window_planned_late_is_read_again_once_when_the_overlap_is_the_period()
+    {
+        var queue = Orders(horizonDays: 60, every: TimeSpan.FromMinutes(15), overlap: TimeSpan.FromMinutes(15));
+        var windows = new List<(DateTimeOffset?, DateTimeOffset?)>();
+
+        await PlanAsync(queue);
+        // Sequential: each window is planned from where the one before it ended.
+        foreach (var (hour, minute) in new[] { (9, 15), (9, 30), (12, 0), (12, 15), (12, 30) })
+        {
+            var job = await TakeNewestAsync();
+            windows.Add((job.WindowStart, job.WindowEnd));
+            await Store.CompleteAsync(job, _clock.GetUtcNow(), CancellationToken.None);
+            await PlanAtAsync(queue, hour, minute);
+        }
+
+        var last = await TakeNewestAsync();
+        windows.Add((last.WindowStart, last.WindowEnd));
+
+        DateTimeOffset At(int hour, int minute) => Today.AddHours(hour).AddMinutes(minute);
+        Assert.Equal(
+            [
+                (Today.AddMinutes(-15), At(9, 0)),
+                (Today, At(9, 15)),           // the first window reached back to midnight, so it is read once more
+                (At(9, 0), At(9, 30)),
+                (At(9, 15), At(12, 0)),
+                (At(9, 30), At(12, 15)),      // the window planned late is read again in full
+                (At(12, 0), At(12, 30)),      // and only once
+            ],
+            windows);
+    }
+
+    [PostgresFact]
     public async Task A_snapshot_is_refreshed_once_per_period()
     {
         var queue = Options(options => options.Snapshot<ProductHandler>("products", every: TimeSpan.FromHours(1)));

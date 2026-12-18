@@ -231,7 +231,7 @@ More instances or more slots make more accounts load side by side. They do not m
 
 A job whose budget keeps being refused waits as long as the budget's pause, which grows to five minutes, and is never deferred for it: it shows as `pending` with an `SL5105` error, and `synclane.budget.paused` grows. That is the signal to look at the account.
 
-**`every` and `overlap`**: a recurring window starts `overlap` before the previous one ended. Use the overlap to cover records that show up late on the other side, and rely on upserts to make the double read harmless.
+**`every` and `overlap`**: a recurring window starts `overlap` before the previous one ended; with an overlap of at least `every`, it reaches back over all of a previous window that ran late ([Planning](planning.md)). Use the overlap to cover records that show up late on the other side, and rely on upserts to make the double read harmless.
 
 ## Metrics and traces
 

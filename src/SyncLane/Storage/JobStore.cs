@@ -453,12 +453,15 @@ internal sealed class JobStore(NpgsqlDataSource dataSource, JobSql sql) : IAsync
                 reader.GetBoolean(2),
                 Moment(reader, 3),
                 Moment(reader, 4),
-                reader.GetBoolean(5),
                 reader.GetBoolean(6),
-                Moment(reader, 7),
+                reader.GetBoolean(7),
                 Moment(reader, 8),
                 Moment(reader, 9),
-                reader.IsDBNull(10) ? null : reader.GetFieldValue<long[]>(10));
+                Moment(reader, 10),
+                reader.IsDBNull(11) ? null : reader.GetFieldValue<long[]>(11))
+            {
+                CoveredBefore = Moment(reader, 5),
+            };
         }
 
         return coverage;

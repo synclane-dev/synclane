@@ -33,7 +33,7 @@ You declare each job type as one of two kinds.
 **Windowed**: a type that reads a range of time, like orders.
 
 - `initial` jobs that cover the range from the horizon to today in slices, newest first.
-- If `every` is set: one `recurring` job per period whose window starts where coverage ends (minus `overlap`) and ends at the time of planning. When the API pages by number or offset, set `overlap` to at least `every`: records that change while a window is read move the ones after them, and only a second read finds the one skipped. A recipe that does so with less logs a warning at start-up.
+- If `every` is set: one `recurring` job per period whose window starts where coverage ends (minus `overlap`) and ends at the time of planning. When the API pages by number or offset, set `overlap` to at least `every`: records that change while a window is read move the ones after them, and only a second read finds the one skipped. A recipe that does so with less logs a warning at start-up. With such an overlap, a window planned late is read twice as well: a slow page, a rate budget's pause or a restart makes the next window longer than the overlap, so the window after it reaches back to where that one's new part began. Once: the window that reads it again is new for only a period.
 
 ```
 today    = midnight UTC of the current day
@@ -46,10 +46,11 @@ for each slice from covered back to horizon:      # stops exactly at the horizon
 if no recurring job of this type is outstanding and none was created in the current period:
     from  = the newest window_end among all the owner's jobs of this type
     start = from - Overlap, or the oldest start of abandoned recurring jobs if that is earlier
+    if Overlap >= every: start = the newest window_end before from, if that is earlier
     insert recurring job (start, now), deleting those abandoned recurring jobs
 ```
 
-`covered`, `from` and the creation times come from the summary; whether a job is outstanding or abandoned comes from the open rows, which clean-up never deletes.
+`covered`, `from`, the window end before it and the creation times come from the summary; whether a job is outstanding or abandoned comes from the open rows, which clean-up never deletes.
 
 The inserts go through `INSERT ... ON CONFLICT DO NOTHING` on the unique index `(queue, owner, type, dedup_key)`. The key is `initial` for a snapshot, `initial:<window start>` for a slice of history and `recurring:<period start>` for a recurring job. So even if two instances compute the same plan at the same moment, each job is created once.
 
