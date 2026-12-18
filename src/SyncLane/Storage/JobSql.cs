@@ -424,6 +424,20 @@ internal sealed class JobSql
             WHERE {held}
             """;
 
+        // A worker slot runs one job at a time, so a row still running under its name once the slot moves on is one it
+        // could not end: the database went away while it wrote how the attempt ended, or before the lease's answer
+        // arrived. The attempt stays counted, as after a takeover. Served by jobs_one_running_per_lane.
+        HandBack =
+            $"""
+            UPDATE {table}
+            SET status = 'pending',
+                next_run_at = @now,
+                leased_by = NULL,
+                lease_expires_at = NULL,
+                updated_at = @now
+            WHERE queue = @queue AND status = 'running' AND leased_by = @worker
+            """;
+
         Postpone =
             $"""
             UPDATE {table}
@@ -678,6 +692,9 @@ internal sealed class JobSql
     public string Settle { get; }
 
     public string Release { get; }
+
+    /// <summary>Hands back every job still running under a worker slot's name, which that slot could not end.</summary>
+    public string HandBack { get; }
 
     /// <summary>Hands a job back to run later, without counting the attempt: it only had to wait.</summary>
     public string Postpone { get; }

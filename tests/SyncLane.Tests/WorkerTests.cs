@@ -63,7 +63,99 @@ public class WorkerTests : PostgresTest
         Assert.Equal((JobMode.Manual, JobStatus.Pending, BlockingHandler.SecondPage, 0), (job.Mode, job.Status, job.Cursor, job.AttemptCount));
     }
 
-    private IHost Host(Action<IServiceCollection> register, Action<QueueOptions> configure)
+    [PostgresFact]
+    public async Task A_job_whose_end_could_not_be_written_runs_again_as_soon_as_the_database_answers()
+    {
+        var lines = new LogLines();
+        var calls = new Calls();
+        await RefuseEndsAsync();
+
+        using var host = Host(
+            services => services.AddSingleton<ILoggerProvider>(lines).AddSingleton(calls),
+            queue =>
+            {
+                queue.LeaseDuration = TimeSpan.FromMinutes(10);
+                queue.Handle<OnePageHandler>("orders");
+            });
+
+        await host.StartAsync();
+        await host.Services.GetRequiredService<ISyncLane>()
+            .EnqueueAsync(new NewJob { Queue = Queue, Owner = new JobOwner("store-1"), Type = "orders" });
+        await lines.WaitForAsync(LogLevel.Error, "could not take or finish a job", Patience);
+        await ExecuteAsync($"DELETE FROM {Schema}.refuse_ends");
+
+        var jobs = await WaitAsync(all => all.Single().Status == JobStatus.Completed);
+        await host.StopAsync();
+
+        Assert.Equal(2, calls.Count);
+        await lines.WaitForAsync(LogLevel.Information, "handed back 1 job(s) it could not finish recording", Patience);
+        Assert.Single(jobs);
+    }
+
+    [PostgresFact]
+    public async Task A_stopping_worker_hands_back_the_job_whose_end_it_could_not_write()
+    {
+        var lines = new LogLines();
+        await RefuseEndsAsync();
+
+        using var host = Host(
+            services => services.AddSingleton<ILoggerProvider>(lines).AddSingleton(new Calls()),
+            queue =>
+            {
+                queue.LeaseDuration = TimeSpan.FromMinutes(10);
+                queue.Handle<OnePageHandler>("orders");
+            },
+            poll: TimeSpan.FromMinutes(10));
+
+        // Waiting before the start, so the slot's first look finds it, with no wake-up to wait for.
+        await host.Services.GetRequiredService<ISyncLane>()
+            .EnqueueAsync(new NewJob { Queue = Queue, Owner = new JobOwner("store-1"), Type = "orders" });
+        await host.StartAsync();
+        await lines.WaitForAsync(LogLevel.Error, "could not take or finish a job", Patience);
+        await ExecuteAsync($"DELETE FROM {Schema}.refuse_ends");
+        await host.StopAsync();
+
+        var job = Assert.Single(await JobsAsync());
+        Assert.Equal((JobStatus.Pending, (string?)null, 1, (string?)null), (job.Status, job.Cursor, job.AttemptCount, job.LeasedBy));
+    }
+
+    /// <summary>
+    /// Makes the database refuse every write that ends a running job, as a database that went away between the last page
+    /// and the end of the attempt does, until the row in <c>refuse_ends</c> is deleted.
+    /// </summary>
+    private Task<int> RefuseEndsAsync() => ExecuteAsync(
+        $"""
+        CREATE TABLE {Schema}.refuse_ends (refused boolean);
+        INSERT INTO {Schema}.refuse_ends VALUES (true);
+        CREATE FUNCTION {Schema}.refuse_end() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            IF OLD.status = 'running' AND NEW.status <> 'running' AND EXISTS (SELECT 1 FROM {Schema}.refuse_ends) THEN
+                RAISE EXCEPTION 'the database is not answering';
+            END IF;
+            RETURN NEW;
+        END $$;
+        CREATE TRIGGER refuse_end BEFORE UPDATE ON {Schema}.jobs FOR EACH ROW EXECUTE FUNCTION {Schema}.refuse_end();
+        """);
+
+    private sealed class Calls
+    {
+        private int _count;
+
+        public int Count => Volatile.Read(ref _count);
+
+        public void Add() => Interlocked.Increment(ref _count);
+    }
+
+    private sealed class OnePageHandler(Calls calls) : IJobHandler
+    {
+        public Task<JobPage> RunPageAsync(Job job, CancellationToken cancellationToken)
+        {
+            calls.Add();
+            return Task.FromResult(new JobPage(null, 1));
+        }
+    }
+
+    private IHost Host(Action<IServiceCollection> register, Action<QueueOptions> configure, TimeSpan? poll = null)
     {
         var builder = Microsoft.Extensions.Hosting.Host.CreateApplicationBuilder();
         builder.Logging.ClearProviders();
@@ -75,7 +167,7 @@ public class WorkerTests : PostgresTest
             options.ListenConnectionString = ListenConnectionString;
             options.Schema = Schema;
             options.PlanInterval = TimeSpan.FromMilliseconds(200);
-            options.PollInterval = TimeSpan.FromMilliseconds(50);
+            options.PollInterval = poll ?? TimeSpan.FromMilliseconds(50);
             options.AddQueue(Queue, configure);
         });
 

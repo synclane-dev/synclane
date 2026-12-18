@@ -20,7 +20,8 @@ Run each once and write down what happened.
 | Drill | How | Expected |
 | --- | --- | --- |
 | Graceful stop | Stop the app while a job is running. | The job is `pending` again with its cursor; the log says it was handed back. |
-| Crash | `kill -9` the process while a job is running. | After `LeaseDuration` another instance (or the restarted one) takes the job and continues from the cursor. `lease_lost` stays at zero. |
+| Crash | `kill -9` the process while a job is running. | After `LeaseDuration`, a minute by default, another instance (or the restarted one) takes the job and continues from the cursor. `lease_lost` stays at zero. |
+| Database outage | Make PostgreSQL unreachable for 30 seconds while jobs run, for example by stopping a proxy in front of it. | The workers log that they cannot take or finish a job. Within a poll interval of the database coming back, every job that was running is `pending` or running again from its cursor; the log says which slots handed jobs back. No lane waits for a lease to run out. |
 | Rolling deploy | Deploy a new build one instance at a time while jobs run. | No job runs twice at once; no migration error. |
 | Two instances | Run two instances against the same table for a day. | Every job is created once; never two running jobs in one lane. |
 | Provider outage | Point one account at a wrong host for an hour. | Its jobs fail, back off, defer and finally abandon. Other accounts are not slowed down. Requeue brings it back from the cursor. |
