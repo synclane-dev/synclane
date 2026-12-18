@@ -1,0 +1,53 @@
+# The one-year test: PostgreSQL, the world (the API, the year and the judge) and a contestant. Start it with run.sh.
+# The database accepts connections without a password and no port is published. It is a test bench; do not deploy it.
+
+x-oneyear: &oneyear
+  build:
+    context: ../..
+    dockerfile: samples/OneYear/Dockerfile
+  image: synclane-oneyear
+  environment: &environment
+    CLIENT_SECRET: ${CLIENT_SECRET:?run.sh makes one up}
+    CONTESTANT_DB: Host=postgres;Username=postgres;Database=contestant
+    API_URL: http://world:8080
+    DAYS: ${DAYS:-365}
+    DAY_SECONDS: ${DAY_SECONDS:-20}
+    ACCOUNTS: ${ACCOUNTS:-20}
+    ORDERS_PER_DAY: ${ORDERS_PER_DAY:-200}
+    CHANGE_SHARE: ${CHANGE_SHARE:-0.3}
+    FAILURE_RATE: ${FAILURE_RATE:-0.01}
+    POLL_SECONDS: ${POLL_SECONDS:-10}
+    OVERLAP_SECONDS: ${OVERLAP_SECONDS:-${POLL_SECONDS:-10}}
+    CATCH_UP_SECONDS: ${CATCH_UP_SECONDS:-180}
+    SEED: ${SEED:-2026}
+
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: contestant
+      POSTGRES_HOST_AUTH_METHOD: trust
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d contestant"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  world:
+    <<: *oneyear
+    command: ["world"]
+    volumes:
+      - ./results:/results
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  synclane:
+    <<: *oneyear
+    command: ["synclane"]
+    stop_grace_period: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      world:
+        condition: service_started
