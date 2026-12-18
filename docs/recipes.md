@@ -331,7 +331,9 @@ Each scenario the sink fails is in the result with code `SL5131`, naming what it
 
 ## Pagination
 
-Add `pagination` when one request does not return everything. The job's cursor holds where paging stands, so a job that stops for any reason continues from the page it reached, not from the first.
+Add `pagination` when one request does not return everything. The job's cursor holds where paging stands, so a job that stops continues from the page it reached, not from the first.
+
+With `page` and `offset`, a job whose attempt failed after it saved a page starts again from the first page, once. A page number points at a place in a list, not at a record, and while the job waited to try again, records that changed moved to the end of the list and the ones after them moved up: going on from page 5 would skip them for good. Pages read twice are written twice, which the sinks allow for. If the job fails again, it goes on from where it stopped, so a page that always fails still uses up its attempts. A job handed back without failing, by a pause, a postponement or a stopping worker, goes on from its page, and so do the other paging types, whose cursor points at a record.
 
 | Type | For APIs that | Fields | Last page |
 | --- | --- | --- | --- |

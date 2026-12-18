@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Fixed
+
+- A recipe that pages by `page` or `offset` no longer skips records after a failed attempt. Going on from the page it had reached, a minute or more later, it missed every record that had moved up while records ahead of it changed. Such a job now starts again from the first page, once; a second failure goes on from where it stopped, so a page that always fails still uses up its attempts. Found by the one-year test, which lost orders this way after `503`s. `Job.AttemptCount` now says what it counts: pick-ups since the cursor last moved. See [Pagination](docs/recipes.md#pagination) and D88.
+
 ## [0.14.0] - 2026-12-17
 
 An AI assistant can ask a running application what is wrong and why a customer's data is old, through the monitor the application already has, without changing anything in it. To answer that, the monitor now shows causes that fail nothing: an account the application no longer lists, a queue that falls behind, and an API that became slow. Upgrading applies migration 22 at start-up; with `CreateSchema` off, add the script again in a new migration of your own.

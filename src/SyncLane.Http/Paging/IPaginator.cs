@@ -8,6 +8,12 @@ namespace SyncLane.Http;
 /// </summary>
 internal interface IPaginator
 {
+    /// <summary>
+    /// The cursor to go on from when a job is picked up. <paramref name="failedBefore"/> says the attempt that saved
+    /// <paramref name="cursor"/> failed or died after it. Most pagings go on from where they were.
+    /// </summary>
+    string? Resume(string? cursor, bool failedBefore) => cursor;
+
     /// <summary>What the request for <paramref name="cursor"/> needs. <c>null</c> is the first page.</summary>
     SyncResult<PageRequest> Request(string? cursor, int maxPages);
 

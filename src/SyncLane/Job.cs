@@ -61,7 +61,11 @@ public sealed record Job
     /// <summary>Records handled so far, summed over every page and every attempt.</summary>
     public long ProcessedCount { get; init; }
 
-    /// <summary>How many times a worker has picked the job up.</summary>
+    /// <summary>
+    /// How many times a worker has picked the job up since its cursor last moved. A saved page makes it one, and a
+    /// hand-back that is no failure (a pause, a postponement, a worker that stops) gives its pick-up back. So above one
+    /// with a cursor, the attempt that saved the cursor failed or died after it.
+    /// </summary>
     public int AttemptCount { get; init; }
 
     /// <summary>The last failure, or <c>null</c>.</summary>

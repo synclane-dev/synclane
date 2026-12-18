@@ -44,6 +44,45 @@ public class PagingTests
         Assert.Equal("https://api.example.com/items?offset=0&limit=3", Assert.Single(api.Requests).RequestUri!.AbsoluteUri);
     }
 
+    [Theory]
+    [InlineData("""{ "type": "page", "param": "page", "size": 2 }""", "3", "page=1", "2r")]
+    [InlineData("""{ "type": "offset", "param": "offset", "size": 2 }""", "6", "offset=0", "2r")]
+    public async Task Page_and_offset_paging_start_again_from_the_first_page_after_a_failed_attempt(
+        string pagination, string cursor, string sent, string next)
+    {
+        var api = FakeApi.Json("""{ "items": [1, 2] }""");
+
+        var page = await RunAsync(api, pagination, cursor, attempt: 2);
+
+        Assert.Equal(new JobPage(next, 2), page);
+        Assert.Equal(sent, Assert.Single(api.Requests).RequestUri!.Query.TrimStart('?'));
+    }
+
+    [Theory]
+    [InlineData("3", 1, "page=3", "4")]     // the next page of the same run, or a job that was handed back without failing
+    [InlineData("3r", 2, "page=3", "4r")]   // failed again after starting again once: it goes on, and uses up its attempts
+    [InlineData("3r", 1, "page=3", "4r")]
+    public async Task Page_paging_goes_on_from_its_cursor_unless_an_attempt_failed_since_it_last_started_again(
+        string cursor, int attempt, string sent, string next)
+    {
+        var api = FakeApi.Json("""{ "items": [1, 2] }""");
+
+        var page = await RunAsync(api, """{ "type": "page", "param": "page", "size": 2 }""", cursor, attempt: attempt);
+
+        Assert.Equal(new JobPage(next, 2), page);
+        Assert.Equal(sent, Assert.Single(api.Requests).RequestUri!.Query.TrimStart('?'));
+    }
+
+    [Fact]
+    public async Task A_cursor_from_the_api_is_kept_after_a_failed_attempt()
+    {
+        var api = FakeApi.Json("""{ "items": [1], "next": "def" }""");
+
+        await RunAsync(api, """{ "type": "cursor", "param": "cursor", "from": "$.next" }""", cursor: "abc", attempt: 2);
+
+        Assert.Equal("cursor=abc", Assert.Single(api.Requests).RequestUri!.Query.TrimStart('?'));
+    }
+
     [Fact]
     public async Task A_cursor_from_the_answer_is_sent_back_until_there_is_none()
     {
@@ -196,7 +235,7 @@ public class PagingTests
         """;
 
     private static async Task<JobPage> RunAsync(
-        FakeApi api, string pagination, string? cursor, int maxPages = 1000, Func<RecordPage, CancellationToken, Task>? sink = null)
+        FakeApi api, string pagination, string? cursor, int maxPages = 1000, Func<RecordPage, CancellationToken, Task>? sink = null, int attempt = 1)
     {
         var services = new ServiceCollection();
         services.AddSyncLaneHttp(http =>
@@ -217,7 +256,8 @@ public class PagingTests
             Type = "items",
             Mode = JobMode.Initial,
             Status = JobStatus.Running,
-            Cursor = cursor
+            Cursor = cursor,
+            AttemptCount = attempt
         };
 
         return await scope.ServiceProvider.GetRequiredService<HttpRecipeHandler>().RunPageAsync(job, CancellationToken.None);
