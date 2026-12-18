@@ -78,6 +78,9 @@ public static class HttpErrorCodes
     /// <summary>A destination's setting cannot work: a table or schema name, a key path or a version path.</summary>
     public const string SinkSettingInvalid = "SL5024";
 
+    /// <summary>The window section of a recipe cannot work as written.</summary>
+    public const string WindowInvalid = "SL5025";
+
     /// <summary>The recipe uses the job's window, and the job has none.</summary>
     public const string WindowMissing = "SL5101";
 

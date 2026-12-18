@@ -71,6 +71,34 @@ public class RecipeCheckTests
         Assert.Contains("Set overlap to at least 00:15:00", warning);
     }
 
+    [Theory]
+    [InlineData(60, 0, true)]
+    [InlineData(60, 1, false)]
+    [InlineData(90, 1, true)]
+    public async Task A_list_that_shows_changes_late_over_windows_that_overlap_by_less_is_a_warning_that_names_overlap(
+        int lateBySeconds, int overlapMinutes, bool warned)
+    {
+        var options = new SyncLaneOptions().AddQueue("shops", queue => queue.Windowed<HttpRecipeHandler>("orders",
+            TimeSpan.FromDays(30), TimeSpan.FromDays(7), every: TimeSpan.FromMinutes(1), overlap: TimeSpan.FromMinutes(overlapMinutes)));
+        var http = new HttpSourceOptions();
+        http.Recipe("orders", $$"""{ "name": "test/orders", "request": { "url": "https://api.example.com/orders" }, "window": { "lateBy": {{lateBySeconds}} } }""")
+            .WriteTo((_, _) => Task.CompletedTask);
+        var logs = new LogLines();
+
+        await new RecipeCheck([options], new RecipeRegistry(http.Bindings), logs.For<RecipeCheck>()).StartingAsync(CancellationToken.None);
+
+        var warnings = logs.Lines.Where(line => line.Level == LogLevel.Warning).Select(line => line.Text).ToList();
+        if (!warned)
+        {
+            Assert.Empty(warnings);
+            return;
+        }
+
+        var warning = Assert.Single(warnings);
+        Assert.Contains("orders on queue shops", warning);
+        Assert.Contains($"Set overlap to at least {TimeSpan.FromSeconds(lateBySeconds)}", warning);
+    }
+
     [Fact]
     public async Task Windows_without_a_period_are_read_once_and_need_no_overlap()
     {

@@ -577,6 +577,7 @@ How far it goes:
 | `request.allowHttp` | no | Allow a plain `http` URL, and a plain `http` token URL. For local test servers only. |
 | `records` | no | Where the array of records is in the answer: `$` (default) for the root, or `$.data.items`. Property names only. |
 | `window.format` | no | How `{{window.start}}` and `{{window.end}}` are written. Default `iso8601`. |
+| `window.lateBy` | no | The seconds a change can take to show up in the list, as the API's documentation states it. See [Changes that show up late](#changes-that-show-up-late). |
 | `pagination` | no | How to get the next page. See [Pagination](#pagination). |
 | `auth` | no | How requests are authenticated. See [Authentication](#authentication). |
 | `rate` | no | The rate budget the requests draw from. See [Rate budgets](#rate-budgets). |
@@ -638,6 +639,16 @@ All formats are in UTC.
 | `unix` | `1790812800` |
 | `unixMilliseconds` | `1790812800000` |
 | `date` | `2026-10-01`. Only for windows that start and end at midnight. |
+
+## Changes that show up late
+
+Some APIs put a change in their list a while after it was made, with the time it was made: "changes can take up to a minute to show up". A window read in that minute misses the change, and the next window starts after it, so the record stays old until it changes again. Write the delay in the recipe, in seconds:
+
+```jsonc
+"window": { "format": "iso8601", "lateBy": 60 }
+```
+
+The recipe does not change what is requested; the job type's `overlap` does, by starting each window that much before the last one ended. With `lateBy`, a recurring windowed job type whose `overlap` is shorter logs a warning at start-up that names the setting. Each window then reads up to `lateBy` seconds of records again, which costs requests: with a window every 10 seconds, a 60-second overlap reads each record about seven times. `lateBy` is 0 to 86,400; anything else is `SL5025`.
 
 ## What a recipe can never do
 

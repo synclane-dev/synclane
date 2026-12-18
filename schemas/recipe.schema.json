@@ -81,6 +81,10 @@
             "Milliseconds since 1970-01-01.",
             "The date only, \u00602026-10-30\u0060. Use it only when windows start and end at midnight."
           ]
+        },
+        "lateBy": {
+          "description": "How many seconds a change can take to appear in the API\u0027s list while keeping the time it was made, as the API\u0027s documentation states it: \u006060\u0060 for \u0022changes can take up to a minute to show up\u0022. A window read before then misses the change, so a recurring job type whose overlap is shorter logs a warning at start-up. Leave it out when the list is up to date as soon as a change is made.",
+          "type": "integer"
         }
       },
       "additionalProperties": false

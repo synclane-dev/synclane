@@ -174,6 +174,18 @@ public class RecipeTests
         Assert.Equal(HttpErrorCodes.WindowFormatUnknown, Code(recipe));
     }
 
+    [Theory]
+    [InlineData(-1, false)]
+    [InlineData(0, true)]
+    [InlineData(60, true)]
+    [InlineData(86_401, false)]
+    public void A_late_list_is_stated_in_seconds_up_to_a_day(int lateBy, bool accepted)
+    {
+        var recipe = Recipe("https://api.example.com/orders") with { Window = new HttpRecipeWindow { LateBy = lateBy } };
+
+        Assert.Equal(accepted ? null : HttpErrorCodes.WindowInvalid, Code(recipe));
+    }
+
     private static HttpRecipe Recipe(string url) => new() { Name = "test", Request = new HttpRecipeRequest { Url = url } };
 
     private static string? Code(HttpRecipe recipe) => recipe.Validate().Error?.Code;
