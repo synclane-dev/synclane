@@ -30,8 +30,13 @@ public sealed class QueueOptions
     /// </summary>
     public int MaxAttempts { get; set; } = 5;
 
-    /// <summary>How long a worker may stay silent before another worker takes its job over. Renewed while the job runs.</summary>
-    public TimeSpan LeaseDuration { get; set; } = TimeSpan.FromMinutes(5);
+    /// <summary>
+    /// How long a worker may stay silent before another worker takes its job over: how long a job, and its lane, wait
+    /// after their process died. Renewed every third of it while the job runs, however long a page takes. Default one
+    /// minute; raise it only where a worker can be silent longer than two thirds of it while alive, such as a database
+    /// that often stops answering for more than half a minute.
+    /// </summary>
+    public TimeSpan LeaseDuration { get; set; } = TimeSpan.FromMinutes(1);
 
     /// <summary>Delay after the first failure. It doubles with every further attempt.</summary>
     public TimeSpan RetryBaseDelay { get; set; } = TimeSpan.FromMinutes(1);

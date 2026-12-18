@@ -11,10 +11,12 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Changed
 
+- The default `LeaseDuration` is one minute instead of five, so a job whose process died (`kill -9`, out of memory) and every newer job of its lane wait at most a minute to be taken over. The heartbeat renews the lease every 20 seconds instead of 100. A worker that cannot reach the database for more than 40 seconds now loses its job to another worker, which goes on from the last saved page. Set `LeaseDuration` back to five minutes where the database often stops answering for that long. See [Choosing the numbers](docs/operations.md#choosing-the-numbers) and D91.
 - A recipe sends a page again when the API answers 408, 500, 502, 503 or 504: after about one second, then five, or after a `Retry-After` of up to 30 seconds, each try drawing from the rate budget. Only when the third answer is no better does the attempt fail and wait for the queue's retry delay, a minute at first. In the one-year test, a `503` in a hundred requests held an account's changes back by more than two minutes at the 99th percentile. Other 5xx, timeouts and network errors are retried as before. See [How answers become outcomes](docs/recipes.md#how-answers-become-outcomes) and D89.
 
 ### Fixed
 
+- A job whose worker lost the database while it ran no longer keeps its account's lane closed until its lease runs out. The worker could not write how the attempt ended, so the row stayed `running`, even when the process then stopped gracefully. The worker slot now hands back every job still running under its name as soon as the database answers again, or as it stops; the job runs again from its last saved page and the attempt counts. Found by the one-year test, in which a 30-second database outage left an account without a page for six minutes. See [When a worker stops or dies](docs/how-it-works.md#when-a-worker-stops-or-dies) and D91.
 - A recipe that pages by `page` or `offset` no longer skips records after a failed attempt. Going on from the page it had reached, a minute or more later, it missed every record that had moved up while records ahead of it changed. Such a job now starts again from the first page, once; a second failure goes on from where it stopped, so a page that always fails still uses up its attempts. Found by the one-year test, which lost orders this way after `503`s. `Job.AttemptCount` now says what it counts: pick-ups since the cursor last moved. See [Pagination](docs/recipes.md#pagination) and D88.
 
 ## [0.14.0] - 2026-12-17

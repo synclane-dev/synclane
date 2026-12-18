@@ -103,6 +103,11 @@ internal sealed partial class JobWorker(
     {
         await Task.Yield();
 
+        // Set when the slot failed and may have left its job running: the database went away while it wrote how the job
+        // ended, or before it heard which job it had taken. Without a hand-back the job's lane would stay closed until its
+        // lease ran out.
+        var leftBehind = false;
+
         // Sequential: one slot runs one job at a time by design; slots run side by side.
         while (!stopping.IsCancellationRequested)
         {
@@ -111,14 +116,21 @@ internal sealed partial class JobWorker(
 
             try
             {
+                if (leftBehind)
+                {
+                    await HandBackAsync(queue, worker, stopping);
+                    leftBehind = false;
+                }
+
                 worked = await RunNextAsync(queue, worker, stopping);
             }
             catch (OperationCanceledException) when (stopping.IsCancellationRequested)
             {
-                return;
+                break;
             }
             catch (Exception exception)
             {
+                leftBehind = true;
                 LogSlotFailed(exception, worker);
             }
 
@@ -128,8 +140,28 @@ internal sealed partial class JobWorker(
             using var idle = CancellationTokenSource.CreateLinkedTokenSource(stopping);
             await Task.WhenAny(Task.Delay(IdleDelay(), time, idle.Token), woken);
             await idle.CancelAsync();
-            if (stopping.IsCancellationRequested)
-                return;
+        }
+
+        if (leftBehind)
+            await HandBackOnStopAsync(queue, worker);
+    }
+
+    private async Task HandBackAsync(QueueOptions queue, string worker, CancellationToken cancellationToken)
+    {
+        if (await store.HandBackAsync(queue.Name, worker, time.GetUtcNow(), cancellationToken) is var handedBack and > 0)
+            LogHandedBack(worker, handedBack);
+    }
+
+    /// <summary>One last try as the slot stops, so a job it could not end does not wait for its lease.</summary>
+    private async Task HandBackOnStopAsync(QueueOptions queue, string worker)
+    {
+        try
+        {
+            await HandBackAsync(queue, worker, CancellationToken.None);
+        }
+        catch (Exception exception)
+        {
+            LogHandBackFailed(exception, worker, queue.LeaseDuration);
         }
     }
 
@@ -159,6 +191,12 @@ internal sealed partial class JobWorker(
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "{Worker} took job {JobId} ({JobType}) of {Owner}, attempt {Attempt}.")]
     private partial void LogLeased(string worker, long jobId, string jobType, string owner, int attempt);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "{Worker} handed back {Count} job(s) it could not finish recording. They run again from their last saved page.")]
+    private partial void LogHandedBack(string worker, int count);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "{Worker} stopped without handing back the job it could not finish recording. Another worker takes it over once its lease of {LeaseDuration} runs out.")]
+    private partial void LogHandBackFailed(Exception exception, string worker, TimeSpan leaseDuration);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "{Worker} could not take or finish a job and waits before it tries again.")]
     private partial void LogSlotFailed(Exception exception, string worker);

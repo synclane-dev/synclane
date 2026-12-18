@@ -219,7 +219,7 @@ A safe order:
 
 The system this design comes from once tripled its slice from 30 to 90 days to "have fewer jobs". For the largest account a single slice then held about 43,000 records, 430 pages, roughly twenty hours of requests, against page tokens that lived for twenty-four. Every hiccup late in a slice cost most of a day. Small slices finish, and a finished slice is progress that cannot be lost.
 
-**`LeaseDuration`** only needs to cover the time it takes to notice a dead process, because the heartbeat renews it during long pages. The default of five minutes means a job whose worker died waits at most five minutes to be taken over. Going much lower mostly buys false alarms during garbage collection pauses or a slow database.
+**`LeaseDuration`** only needs to cover the time it takes to notice a dead process, because the heartbeat renews it every third of it during long pages. The default of one minute means a job whose worker died, and every newer job of its lane, waits at most a minute to be taken over. A live worker loses its job only if it cannot renew the lease for two thirds of it, 40 seconds by default; then another worker takes the job over from its last saved page and the first one stops at its next page. Raise it where the database often stops answering for longer than that. Going lower than the default mostly buys takeovers during a slow database.
 
 **`Concurrency`** is per process and per queue. Three instances with `Concurrency = 4` run up to twelve jobs of that queue at once, and still at most one per lane. Set it to `1` for an API that must be called strictly one request at a time, whatever the account.
 

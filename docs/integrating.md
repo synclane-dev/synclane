@@ -532,7 +532,7 @@ Then turn the old jobs off, keep their code for one more release in case you mus
 
 ## 6. Before production
 
-Run the [production trial](production-trial.md): one integration that is allowed to fail, slow settings, the old path beside it for two weeks, and the drills (graceful stop, `kill -9`, rolling deploy, two instances, provider outage, revoked access).
+Run the [production trial](production-trial.md): one integration that is allowed to fail, slow settings, the old path beside it for two weeks, and the drills (graceful stop, `kill -9`, database outage, rolling deploy, two instances, provider outage, revoked access).
 
 ## 7. Upgrading an existing integration
 

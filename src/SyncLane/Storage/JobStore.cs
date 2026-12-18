@@ -356,6 +356,19 @@ internal sealed class JobStore(NpgsqlDataSource dataSource, JobSql sql) : IAsync
         return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
     }
 
+    /// <summary>
+    /// Hands back the jobs <paramref name="worker"/> left running when it could not record how they ended. They run again
+    /// from their last saved page. Returns how many.
+    /// </summary>
+    public async Task<int> HandBackAsync(string queue, string worker, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        await using var command = dataSource.CreateCommand(sql.HandBack);
+        command.Parameters.AddWithValue("queue", queue);
+        command.Parameters.AddWithValue("worker", worker);
+        command.Parameters.AddWithValue("now", now.ToUniversalTime());
+        return await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     /// <summary>Hands a job back to run at <paramref name="nextRunAt"/>, because it has to wait. The attempt is not counted.</summary>
     public async Task<bool> PostponeAsync(
         Job lease, string reason, DateTimeOffset nextRunAt, DateTimeOffset now, CancellationToken cancellationToken)
