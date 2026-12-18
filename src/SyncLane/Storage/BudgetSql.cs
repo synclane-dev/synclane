@@ -9,8 +9,10 @@ namespace SyncLane.Storage;
 /// second). The ceiling is the limit the API last reported in a header, or else the declared one, and never more than a
 /// temporary limit an operator set. It drops to 0.7 times itself on a fresh throttle (not below 1% of the limit), and rises with every
 /// token taken while the bucket is the bottleneck. The rise is 2% per token below 90% of the rate that last caused a
-/// throttle, 0.03% from there up to it, and 0.1% above it. The numbers come from a simulation against servers with
-/// hidden limits, and LearningGateTests guards them; change them only with a new measurement.
+/// throttle, 0.03% from there up to it, and 0.1% above it. While a throttle is remembered the bucket holds one second at
+/// its rate; ten minutes without another, the throttle is forgotten and the bucket goes back to its declared size and to
+/// at least its starting rate. The numbers come from a simulation against servers with hidden limits, and
+/// LearningGateTests guards them; change them only with a new measurement.
 /// </remarks>
 internal sealed class BudgetSql
 {
@@ -18,12 +20,30 @@ internal sealed class BudgetSql
 
     public const string LimitsTableName = "budget_limits";
 
-    /// <summary>The bucket's current rate. A row written before rates were learned has none and starts afresh.</summary>
-    private const string CurrentRate = "LEAST(@ceiling, COALESCE(rate, @start_rate))";
+    /// <summary>
+    /// A throttle no other followed for ten minutes: what it taught no longer holds, as a limit that was lowered
+    /// for a while is usually raised again, and a bucket that waits for demand to outgrow its rate may never see it.
+    /// </summary>
+    private const string Forgotten = "COALESCE(rate_max IS NOT NULL AND throttled_at < @now - interval '10 minutes', false)";
 
-    /// <summary>The tokens in the bucket now: refilled at the current rate since the last refill, up to the burst.</summary>
+    /// <summary>
+    /// The bucket's current rate. A row written before rates were learned has none and starts afresh, and a forgotten
+    /// throttle no longer holds the rate below where a new bucket starts.
+    /// </summary>
+    private const string CurrentRate =
+        $"LEAST(@ceiling, CASE WHEN {Forgotten} THEN GREATEST(COALESCE(rate, @start_rate), @start_rate) ELSE COALESCE(rate, @start_rate) END)";
+
+    /// <summary>
+    /// The bucket's size. While a throttle is remembered it holds one second at the current rate, at least one token: an
+    /// API whose burst is smaller than the one declared refuses the requests saved up after a quiet spell, and a size
+    /// that stays would cut the rate again for each of them, far below what the API allows.
+    /// </summary>
+    private const string Burst =
+        $"CASE WHEN rate_max IS NOT NULL AND throttled_at >= @now - interval '10 minutes' THEN LEAST(@burst, GREATEST(1, {CurrentRate})) ELSE @burst END";
+
+    /// <summary>The tokens in the bucket now: refilled at the current rate since the last refill, up to its size.</summary>
     private const string Refilled =
-        $"LEAST(@burst, tokens + GREATEST(EXTRACT(EPOCH FROM @now - refilled_at)::double precision, 0) * {CurrentRate})";
+        $"LEAST({Burst}, tokens + GREATEST(EXTRACT(EPOCH FROM @now - refilled_at)::double precision, 0) * {CurrentRate})";
 
     public BudgetSql(string schema)
     {
@@ -82,7 +102,8 @@ internal sealed class BudgetSql
             WITH current AS (
                 SELECT budget, key, generation, taken,
                        {CurrentRate} AS rate,
-                       LEAST(@ceiling, COALESCE(rate_max, @ceiling)) AS rate_max,
+                       CASE WHEN {Forgotten} THEN @ceiling ELSE LEAST(@ceiling, COALESCE(rate_max, @ceiling)) END AS rate_max,
+                       {Forgotten} AS forgotten,
                        {Refilled} AS tokens,
                        GREATEST(refilled_at, @now) AS refilled_at,
                        refilled_at <= @now AS flowing
@@ -104,6 +125,7 @@ internal sealed class BudgetSql
                                                                WHEN d.rate < d.rate_max THEN 1.0003
                                                                ELSE 1.001 END)
                             ELSE d.rate END,
+                rate_max = CASE WHEN d.forgotten THEN NULL ELSE b.rate_max END,
                 refilled_at = d.refilled_at,
                 updated_at = @now
             FROM decided AS d

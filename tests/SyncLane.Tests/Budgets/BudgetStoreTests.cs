@@ -167,11 +167,40 @@ public class BudgetStoreTests : PostgresTest
 
         await ReserveAsync(budget, Noon.AddSeconds(1), 3);
         var (paused, _) = await RatesAsync();
-        await ReserveAsync(budget, pause.Until.AddMinutes(10), 3);
+        await ReserveAsync(budget, pause.Until.AddMinutes(5), 3);
         var (idle, _) = await RatesAsync();
 
         Assert.Equal(7, paused, precision: 9);
         Assert.Equal(7, idle, precision: 9);
+    }
+
+    [PostgresFact]
+    public async Task While_a_throttle_is_remembered_the_bucket_holds_one_second_at_its_rate()
+    {
+        var budget = Budget(limit: 10, burst: 10);
+        var sent = await Budgets.ReserveAsync(budget, Key, Noon, Forever, CancellationToken.None);
+        await PauseAsync(budget, sent, Noon, retryAfter: OneSecond);
+
+        var waits = await ReserveAsync(budget, Noon.AddMinutes(1), 10);
+
+        Assert.Equal(7, waits.Count(reservation => reservation.Wait == TimeSpan.Zero));
+    }
+
+    [PostgresFact]
+    public async Task A_throttle_no_other_follows_for_ten_minutes_is_forgotten()
+    {
+        var budget = Budget(limit: 10, burst: 5);
+        var sent = await Budgets.ReserveAsync(budget, Key, Noon, Forever, CancellationToken.None);
+        await PauseAsync(budget, sent, Noon, retryAfter: OneSecond);
+
+        await ReserveAsync(budget, Noon.AddMinutes(9).AddSeconds(59), 1);
+        var remembered = await RatesAsync();
+        var waits = await ReserveAsync(budget, Noon.AddMinutes(10).AddSeconds(1), 6);
+        var forgotten = await RatesAsync();
+
+        Assert.Equal((7.0, 10.0), (Math.Round(remembered.Rate, 9), remembered.RateMax));
+        Assert.Equal((10.0, (double?)null), (forgotten.Rate, forgotten.RateMax));
+        Assert.Equal(5, waits.Count(reservation => reservation.Wait == TimeSpan.Zero));
     }
 
     [PostgresFact]
