@@ -48,6 +48,45 @@ public class LearningGateTests(ITestOutputHelper output) : PostgresTest
         Assert.True(throughput >= 0.8, $"Throughput was {throughput:P1} of the hidden limit.");
     }
 
+    /// <summary>
+    /// The API documents 5 a second with a burst of 10 and, for five minutes, allows only 2 a second with a burst of 3,
+    /// without saying so. During those minutes the budget keeps at least 80% of what the API still gives, once they are
+    /// over it serves at that pace or better, and by the end of the run it is back to at least 80% of the documented
+    /// limit: a recurring sync that sends a few pages every ten seconds and then catches up 60 pages at once, and a worker
+    /// that never stops.
+    /// </summary>
+    [PostgresTheory]
+    [InlineData("a few pages every ten seconds, then 60 at once")]
+    [InlineData("a worker that never stops")]
+    public async Task After_a_temporary_lower_limit_the_budget_keeps_the_pace_the_API_still_gives(string scenario)
+    {
+        var windows = scenario.StartsWith("a few", StringComparison.Ordinal);
+        var store = new BudgetStore(Store.DataSource, new BudgetSql(Schema));
+        var budget = new BudgetDescription("shop", 5, TimeSpan.FromSeconds(1), 10);
+        var lowered = (From: TimeSpan.FromMinutes(2), To: TimeSpan.FromMinutes(7));
+        var demand = new Demand(store, budget, new LoweredServer(lowered.From, lowered.To), TimeSpan.FromMilliseconds(50), RateAsync);
+
+        var result = await demand.RunAsync(TimeSpan.FromMinutes(20), windows ? 7 : null, spikeAt: TimeSpan.FromMinutes(9), spike: 60);
+
+        var share = (double)result.Throttled / (result.Served + result.Throttled);
+        output.WriteLine($"{scenario}: {share:P2} throttled, rate {result.RateAtEndOfLimit:F2} as the lower limit ends, " +
+            (windows ? $"60 pages caught up in {result.SpikeServedIn.TotalSeconds:F1} s" : $"{result.ServedAfter / (13 * 60.0):F2} a second after it") +
+            $", rate {result.RateAtEnd:F2} at the end");
+        Assert.True(share < 0.01, $"{share:P2} of requests were throttled.");
+        Assert.True(result.RateAtEndOfLimit >= 0.8 * 2, $"The budget's rate fell to {result.RateAtEndOfLimit:F2} while the API allowed 2 a second.");
+        if (windows)
+            Assert.True(result.SpikeServedIn <= TimeSpan.FromSeconds(60 / (0.8 * 2)), $"60 pages took {result.SpikeServedIn.TotalSeconds:F1} s.");
+        else
+            Assert.True(result.ServedAfter / (13 * 60.0) >= 0.8 * 2, $"After the lower limit, {result.ServedAfter / (13 * 60.0):F2} a second were served.");
+        Assert.True(result.RateAtEnd >= 0.8 * 5, $"The budget's rate was {result.RateAtEnd:F2} at the end, against a limit of 5 a second.");
+    }
+
+    private async Task<double> RateAsync()
+    {
+        await using var command = Store.DataSource.CreateCommand($"SELECT rate FROM {Schema}.{BudgetSql.TableName}");
+        return (double)(await command.ExecuteScalarAsync())!;
+    }
+
     private static BudgetDescription Budget(int limit, double start = 1, TimeSpan? per = null) =>
         new("shop", limit, per ?? TimeSpan.FromSeconds(1), 1, start);
 
@@ -114,6 +153,133 @@ public class LearningGateTests(ITestOutputHelper output) : PostgresTest
             var pause = await store.PauseAsync(
                 budget, Key, token.Generation, token.Sequence, _now, retryAfter, TimeSpan.FromSeconds(1), TimeSpan.FromMinutes(5), CancellationToken.None);
             At(pause.Until > _now ? pause.Until : _now, TakeAsync);
+        }
+    }
+
+    /// <summary>
+    /// One job at a time on one key, as a lane runs them: either a few pages every ten seconds, each sent as soon as its
+    /// token is due, with a catch-up of many pages at once later; or pages without end.
+    /// </summary>
+    private sealed class Demand(BudgetStore store, BudgetDescription budget, LoweredServer server, TimeSpan latency, Func<Task<double>> rate)
+    {
+        private readonly PriorityQueue<Func<Task>, (DateTimeOffset, long)> _events = new();
+        private long _order;
+        private DateTimeOffset _now = Noon;
+        private long _backlog;
+        private bool _busy;
+        private int _served;
+        private int _throttled;
+        private int _servedAfter;
+        private double _rateAtEndOfLimit;
+        private long _spikeLeft = -1;
+        private DateTimeOffset _spikeStarted;
+        private TimeSpan _spikeServedIn;
+
+        public async Task<(int Served, int Throttled, double RateAtEndOfLimit, TimeSpan SpikeServedIn, int ServedAfter, double RateAtEnd)> RunAsync(
+            TimeSpan duration, int? pagesPerTenSeconds, TimeSpan spikeAt, int spike)
+        {
+            if (pagesPerTenSeconds is { } pages)
+            {
+                for (var at = TimeSpan.Zero; at < duration; at += TimeSpan.FromSeconds(10))
+                    At(Noon + at, () => AddAsync(pages));
+                At(Noon + spikeAt, () =>
+                {
+                    _spikeStarted = _now;
+                    _spikeLeft = _backlog + spike;
+                    return AddAsync(spike);
+                });
+            }
+            else
+            {
+                _backlog = long.MaxValue / 2;
+                At(_now, NextAsync);
+            }
+
+            At(Noon + server.To, async () => _rateAtEndOfLimit = await rate());
+
+            // Sequential: a simulation runs its events in the order of their time.
+            while (_events.TryDequeue(out var next, out var at) && at.Item1 <= Noon + duration)
+            {
+                _now = at.Item1;
+                await next();
+            }
+
+            return (_served, _throttled, _rateAtEndOfLimit, _spikeServedIn, _servedAfter, await rate());
+        }
+
+        private void At(DateTimeOffset at, Func<Task> action) => _events.Enqueue(action, (at, _order++));
+
+        private Task AddAsync(int pages)
+        {
+            _backlog += pages;
+            return _busy ? Task.CompletedTask : NextAsync();
+        }
+
+        private Task NextAsync()
+        {
+            _busy = _backlog > 0;
+            return _busy ? TakeAsync() : Task.CompletedTask;
+        }
+
+        private async Task TakeAsync()
+        {
+            var token = await store.ReserveAsync(budget, Key, _now, TimeSpan.FromDays(1), CancellationToken.None);
+            At(_now + token.Wait, async () =>
+            {
+                if (token.Wait > TimeSpan.Zero && await store.GenerationAsync(budget.Name, Key, CancellationToken.None) != token.Generation)
+                {
+                    await TakeAsync();
+                    return;
+                }
+
+                At(_now + latency / 2, () =>
+                {
+                    var ok = server.Take(_now - Noon);
+                    At(_now + latency / 2, () => AnsweredAsync(token, ok));
+                    return Task.CompletedTask;
+                });
+            });
+        }
+
+        private async Task AnsweredAsync(Reservation token, bool ok)
+        {
+            if (!ok)
+            {
+                _throttled++;
+                var pause = await store.PauseAsync(
+                    budget, Key, token.Generation, token.Sequence, _now, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), TimeSpan.FromMinutes(5), CancellationToken.None);
+                At(pause.Until > _now ? pause.Until : _now, TakeAsync);
+                return;
+            }
+
+            _served++;
+            _backlog--;
+            if (_now - Noon >= server.To + TimeSpan.FromMinutes(2))
+                _servedAfter++;
+            if (_spikeLeft > 0 && --_spikeLeft == 0)
+                _spikeServedIn = _now - _spikeStarted;
+            await NextAsync();
+        }
+    }
+
+    /// <summary>5 a second with a burst of 10, except between two times: 2 a second with a burst of 3. Refuses with Retry-After: 1.</summary>
+    private sealed class LoweredServer(TimeSpan from, TimeSpan to)
+    {
+        private double _tokens = 10;
+        private TimeSpan _refilledAt;
+
+        public TimeSpan To => to;
+
+        public bool Take(TimeSpan at)
+        {
+            var (rate, size) = at >= from && at < to ? (2.0, 3.0) : (5.0, 10.0);
+            _tokens = Math.Min(size, _tokens + (at - _refilledAt).TotalSeconds * rate);
+            _refilledAt = at;
+            if (_tokens < 1)
+                return false;
+
+            _tokens--;
+            return true;
         }
     }
 
