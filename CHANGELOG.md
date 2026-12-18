@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Changed
+
+- A recipe sends a page again when the API answers 408, 500, 502, 503 or 504: after about one second, then five, or after a `Retry-After` of up to 30 seconds, each try drawing from the rate budget. Only when the third answer is no better does the attempt fail and wait for the queue's retry delay, a minute at first. In the one-year test, a `503` in a hundred requests held an account's changes back by more than two minutes at the 99th percentile. Other 5xx, timeouts and network errors are retried as before. See [How answers become outcomes](docs/recipes.md#how-answers-become-outcomes) and D89.
+
 ### Fixed
 
 - A recipe that pages by `page` or `offset` no longer skips records after a failed attempt. Going on from the page it had reached, a minute or more later, it missed every record that had moved up while records ahead of it changed. Such a job now starts again from the first page, once; a second failure goes on from where it stopped, so a page that always fails still uses up its attempts. Found by the one-year test, which lost orders this way after `503`s. `Job.AttemptCount` now says what it counts: pick-ups since the cursor last moved. See [Pagination](docs/recipes.md#pagination) and D88.

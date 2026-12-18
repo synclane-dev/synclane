@@ -132,6 +132,7 @@ public class CredentialLeakTests : PostgresTest
         });
         builder.Services.AddSyncLaneHttp(http =>
         {
+            http.Pauses = [TimeSpan.Zero, TimeSpan.Zero];
             http.Credentials<VaultStore>();
             http.Signer<TestSigner>("example-hmac");
             http.Recipe("orders", Recipe(auth)).WriteTo((_, _) => Task.CompletedTask);

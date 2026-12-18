@@ -17,12 +17,14 @@ namespace SyncLane.Http;
 /// attempt; a 403 with <c>Retry-After</c>,
 /// or whose remaining header says zero, is the same "slow down"; 401 renews an OAuth 2.0 token once, and otherwise
 /// abandons the job, as any other 403 does, because retrying with the same credentials cannot help;
-/// 408, 5xx, timeouts, network errors and broken JSON retry with the queue's growing delay; redirects and other 4xx
-/// abandon. No message ever contains a response body, a header value, a credential or a URL.
+/// 408, 500, 502, 503 and 504 are sent again in the page, after one and five seconds or a <c>Retry-After</c> of up to
+/// 30 seconds, and then, like other 5xx, timeouts, network errors and broken JSON, retry with the queue's growing delay;
+/// redirects and other 4xx abandon. No message ever contains a response body, a header value, a credential or a URL.
 /// </remarks>
 public sealed class HttpRecipeHandler : IJobHandler
 {
     private static readonly TimeSpan MinResetWait = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan LongestWaitInPage = TimeSpan.FromSeconds(30);
 
     private readonly RecipeRegistry _recipes;
     private readonly HttpClient _client;
@@ -95,10 +97,35 @@ public sealed class HttpRecipeHandler : IJobHandler
     }
 
     /// <summary>
-    /// Sends the page's request and returns its answer, or throws the exception that gives the right outcome. A token
-    /// the API rejects with 401 is renewed and the request sent once more, unless the token was fetched just now.
+    /// Sends the page's request and returns its answer, or throws the exception that gives the right outcome. An answer
+    /// that is usually gone a moment later is tried again here: failing the attempt instead would hold the owner's data
+    /// back by the queue's retry delay, a minute at first, for one 503 in a hundred.
     /// </summary>
     private async Task<Answer> FetchAsync(
+        CompiledRecipe recipe, Job job, PageRequest page, AuthContext? auth, Budget? budget, CancellationToken cancellationToken)
+    {
+        // Sequential: a retry follows the try before it.
+        for (var tried = 0; ; tried++)
+        {
+            try
+            {
+                return await FetchOnceAsync(recipe, job, page, auth, budget, cancellationToken);
+            }
+            catch (PassingFailure passing)
+            {
+                if (tried >= _options.Pauses.Length || passing.Asked > LongestWaitInPage)
+                    throw passing.Failure;
+
+                await Task.Delay(passing.Asked ?? Jitter(_options.Pauses[tried]), _time, cancellationToken);
+            }
+        }
+    }
+
+    /// <summary>
+    /// One try of <see cref="FetchAsync"/>. A token the API rejects with 401 is renewed and the request sent once more,
+    /// unless the token was fetched just now.
+    /// </summary>
+    private async Task<Answer> FetchOnceAsync(
         CompiledRecipe recipe, Job job, PageRequest page, AuthContext? auth, Budget? budget, CancellationToken cancellationToken)
     {
         var (first, stamp) = await PrepareAsync(recipe, job, page, auth, rejected: null, cancellationToken);
@@ -162,7 +189,7 @@ public sealed class HttpRecipeHandler : IJobHandler
             if (IsThrottle(response, reading))
                 throw await SlowDownAsync(recipe, response, reading, budget, permit, cancellationToken);
 
-            ThrowUnlessSuccess(response, recipe.Name);
+            ThrowUnlessSuccess(response, recipe.Name, _time.GetUtcNow(), _options.MaxRetryAfter);
 
             if (permit is not null && reading.Remaining is { } remaining)
                 await budget!.Budgets.ReportRemainingAsync(permit, remaining, reading.ResetsIn, cancellationToken);
@@ -191,11 +218,14 @@ public sealed class HttpRecipeHandler : IJobHandler
         }
     }
 
-    private static void ThrowUnlessSuccess(HttpResponseMessage response, string recipe)
+    private static void ThrowUnlessSuccess(HttpResponseMessage response, string recipe, DateTimeOffset now, TimeSpan maxRetryAfter)
     {
         var status = (int)response.StatusCode;
         if (status is >= 200 and < 300)
             return;
+
+        if (status is 408 or 500 or 502 or 503 or 504)
+            throw new PassingFailure(new SyncLaneException(HttpErrors.ServerError(recipe, status)), RetryAfter.From(response, now, maxRetryAfter));
 
         throw status switch
         {
@@ -236,6 +266,16 @@ public sealed class HttpRecipeHandler : IJobHandler
             return new JobThrottledException(message, asked);
 
         return new JobPostponedException(message, await budget.Budgets.ThrottledAsync(permit, asked, cancellationToken));
+    }
+
+    private static TimeSpan Jitter(TimeSpan pause) => pause * (0.8 + Random.Shared.NextDouble() * 0.4);
+
+    /// <summary>An answer that is usually gone a moment later, and the wait it asked for. Never leaves the handler.</summary>
+    private sealed class PassingFailure(SyncLaneException failure, TimeSpan? asked) : Exception
+    {
+        public SyncLaneException Failure { get; } = failure;
+
+        public TimeSpan? Asked { get; } = asked;
     }
 
     /// <summary>The rate budget a page's requests draw from, whose bucket, and the headers that say what is left.</summary>

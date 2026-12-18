@@ -171,14 +171,18 @@ public class DestinationGateTests : PostgresTest
                 queue.Handle<HttpRecipeHandler>("items");
             });
         });
-        builder.Services.AddSyncLaneHttp(http => http.Recipe("items", """
-            {
-              "name": "test/items",
-              "request": { "url": "https://api.example.com/{{owner.key}}/items" },
-              "records": "$.items",
-              "pagination": { "type": "page", "param": "page", "size": 4 }
-            }
-            """).WriteTo(write));
+        builder.Services.AddSyncLaneHttp(http =>
+        {
+            http.Pauses = [TimeSpan.Zero, TimeSpan.Zero];
+            http.Recipe("items", """
+                {
+                  "name": "test/items",
+                  "request": { "url": "https://api.example.com/{{owner.key}}/items" },
+                  "records": "$.items",
+                  "pagination": { "type": "page", "param": "page", "size": 4 }
+                }
+                """).WriteTo(write);
+        });
         builder.Services.AddHttpClient(HttpSource.ClientName).ConfigurePrimaryHttpMessageHandler(() => api);
         return builder.Build();
     }
