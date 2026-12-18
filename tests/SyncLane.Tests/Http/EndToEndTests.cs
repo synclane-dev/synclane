@@ -87,8 +87,9 @@ public class EndToEndTests : PostgresTest
             var page = request.RequestUri!.Query.Split('=')[1];
             if (page == "2" && !failed)
             {
+                // A lost connection fails the attempt.
                 failed = true;
-                return Task.FromResult(FakeApi.Response(HttpStatusCode.ServiceUnavailable));
+                throw new HttpRequestException(HttpRequestError.ConnectionError);
             }
 
             return Task.FromResult(FakeApi.Response(HttpStatusCode.OK, (failed ? after : before)[page]));
@@ -117,9 +118,9 @@ public class EndToEndTests : PostgresTest
     [PostgresFact]
     public async Task A_page_that_always_fails_starts_the_job_again_only_once_and_still_uses_up_its_attempts()
     {
-        var api = new FakeApi((request, _) => Task.FromResult(request.RequestUri!.Query == "?page=2"
-            ? FakeApi.Response(HttpStatusCode.ServiceUnavailable)
-            : FakeApi.Response(HttpStatusCode.OK, """{ "items": ["a", "b"] }""")));
+        var api = new FakeApi((request, _) => request.RequestUri!.Query == "?page=2"
+            ? throw new HttpRequestException(HttpRequestError.ConnectionError)
+            : Task.FromResult(FakeApi.Response(HttpStatusCode.OK, """{ "items": ["a", "b"] }""")));
 
         using var host = Host(api, (_, _) => Task.CompletedTask, Paged);
 
@@ -131,7 +132,7 @@ public class EndToEndTests : PostgresTest
 
         Assert.Equal(2, api.Requests.Count(request => request.RequestUri!.Query == "?page=1"));
         Assert.Equal("2r", job.Cursor);
-        Assert.StartsWith($"SyncLaneException: {HttpErrorCodes.ServerError}", job.Error);
+        Assert.StartsWith($"SyncLaneException: {HttpErrorCodes.Unreachable}", job.Error);
     }
 
     private IHost Host(FakeApi api, Func<RecordPage, CancellationToken, Task> sink, string recipe = Orders)
