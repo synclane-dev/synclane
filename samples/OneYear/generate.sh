@@ -9,7 +9,7 @@
 # The assistant works in a fresh container with the prompt in Generation/, a sandbox of the API and an empty
 # PostgreSQL; nothing of this repository, and no settings, memory or plugins of anyone's. Each step is a message in
 # one session. Between steps a check that costs nothing decides whether the next step is worth paying for: after step
-# 1 the program must hold orders after two minutes against the sandbox, after step 2 a short, quiet world run must find
+# 1 the program must hold orders after two minutes against a fresh sandbox, after step 2 a short, quiet world run must find
 # nine orders in ten. A failed check ends the generation there; what was written is frozen and audited all the same.
 # The assistant never sees a check. Its transcript is audited for anything it was not given.
 #
@@ -131,7 +131,9 @@ for step in $steps; do
         # The smoke run checks that the checks work, not the program.
         if check build; then note "Check after step $index: it builds."; else stopped="the check after step $index: it does not build"; fi
     elif [ "$index" = 1 ]; then
+        compose --profile gate up -d --wait --force-recreate gate-sandbox >/dev/null 2>>"$GENERATE_ROOT/gate/check.log"
         held=$(check run | tail -n 1) || held=0
+        compose --profile gate rm -s -f gate-sandbox >/dev/null 2>&1 || true
         note "Check after step 1: the program held ${held:-0} orders after two minutes against the sandbox."
         case "$held" in ''|*[!0-9]*|0) stopped="the check after step 1" ;; esac
     else

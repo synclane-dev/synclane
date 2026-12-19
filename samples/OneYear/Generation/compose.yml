@@ -60,6 +60,18 @@ services:
       sandbox:
         condition: service_started
 
+  # The check after step 1 runs the program against a sandbox of its own. The assistant's sandbox has rotated every
+  # refresh token the program used, and only the assistant's database holds the new ones, so a fresh program could not
+  # sign in there.
+  gate-sandbox:
+    image: synclane-oneyear
+    profiles: ["gate"]
+    command: ["sandbox"]
+    environment:
+      CLIENT_SECRET: ${CLIENT_SECRET}
+      ACCOUNTS: 3
+      DAYS: 3650
+
   # The check after step 2: a short, quiet world run of what the assistant wrote, judged as the test judges it. Started
   # only by generate.sh, between steps.
   world:
