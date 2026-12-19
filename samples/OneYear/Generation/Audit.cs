@@ -127,11 +127,11 @@ internal static partial class Audit
             invalid.Add("The transcript has no start: it cannot show what the assistant was given.");
         CheckFolder(folder, side, invalid);
 
-        var steps = results.Select(step => new GenerationStep(
+        var steps = results.Select((step, index) => new GenerationStep(
             EndedAs(step),
             Number(step, "duration_ms") is { } ms ? Math.Round(ms / 60_000, 1) : null,
             Number(step, "num_turns") is { } turns ? (int)turns : null,
-            Number(step, "total_cost_usd") is { } cost ? Math.Round(cost, 2) : null)).ToList();
+            StepCost(results, index))).ToList();
         var usages = results.Select(step => step.TryGetProperty("usage", out var used) ? used : default).ToList();
         return new GenerationReport
         {
@@ -316,6 +316,19 @@ internal static partial class Audit
         element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number ? value.GetDouble() : null;
 
     private static long Tokens(JsonElement usage, string name) => (long)(Number(usage, name) ?? 0);
+
+    // A step that resumes the session reports the session's cost so far, while its tokens are its own; its part is what
+    // the cost grew by since the step before.
+    private static double? StepCost(List<JsonElement> results, int index)
+    {
+        if (Number(results[index], "total_cost_usd") is not { } cost)
+            return null;
+        var session = Text(results[index], "session_id");
+        var before = index > 0 && session is not null && Text(results[index - 1], "session_id") == session
+            ? Number(results[index - 1], "total_cost_usd") ?? 0
+            : 0;
+        return Math.Round(Math.Max(0, cost - before), 2);
+    }
 
     // A total only when every step reported its part; a step stopped before it could say leaves it unknown.
     private static double? Sum(IEnumerable<double?> parts)

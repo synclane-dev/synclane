@@ -89,16 +89,16 @@ public sealed class GenerationTests : IDisposable
     }
 
     [Fact]
-    public void A_generation_written_in_steps_adds_them_up_and_ends_as_its_last_step_did()
+    public void A_generation_written_in_steps_adds_them_up_and_counts_the_cost_a_resumed_session_reports_once()
     {
         var generation = Audit.Read(
         [
             Start(),
             Tools(("Read", new { file_path = "/task/api.md" })),
-            End(minutes: 20, turns: 30, cost: 1.5),
+            End(minutes: 20, turns: 30, cost: 1.5, session: "one"),
             Start(),
             Tools(("Bash", new { command = "dotnet publish -c Release -o out" })),
-            End(minutes: 10, turns: 12, cost: 0.75)
+            End(minutes: 10, turns: 12, cost: 2.25, session: "one")
         ], Side.B, _folder);
 
         Assert.True(generation.Counts, string.Join("; ", generation.Invalid));
@@ -106,6 +106,7 @@ public sealed class GenerationTests : IDisposable
         Assert.Equal(30, generation.Minutes);
         Assert.Equal(42, generation.Turns);
         Assert.Equal(2.25, generation.CostUsd);
+        Assert.Equal([1.5, 0.75], generation.Steps.Select(step => step.CostUsd));
         Assert.Equal(2_000, generation.InputTokens);
         Assert.Equal(2, generation.ToolCalls);
         Assert.Equal("success", generation.Ended);
@@ -145,10 +146,12 @@ public sealed class GenerationTests : IDisposable
         total_cost_usd = 0
     });
 
-    private static string End(double minutes, int turns, double cost) => JsonSerializer.Serialize(new
+    // Claude Code reports a resumed session's cost so far, and each step's own tokens.
+    private static string End(double minutes, int turns, double cost, string? session = null) => JsonSerializer.Serialize(new
     {
         type = "result",
         subtype = "success",
+        session_id = session,
         duration_ms = minutes * 60_000,
         num_turns = turns,
         total_cost_usd = cost,
