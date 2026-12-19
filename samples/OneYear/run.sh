@@ -5,7 +5,8 @@
 #   samples/OneYear/run.sh --days 30       # a smoke run, about a quarter of an hour
 #   ACCOUNTS=50 samples/OneYear/run.sh
 #
-# Needs Docker with Compose v2 and openssl. The stack is removed at the end; the report stays in results/.
+# Needs Docker with Compose v2 and openssl. The stack is removed at the end; the report, the calendar of faults and
+# the contestant's log stay in results/.
 set -e
 cd "$(dirname "$0")"
 
@@ -25,6 +26,5 @@ docker compose build --quiet
 status=0
 docker compose up --attach world --exit-code-from world || status=$?
 mkdir -p results
-docker compose logs --no-color synclane > "results/last-run-synclane.log" 2>&1 || true
 docker compose down -v --remove-orphans >/dev/null 2>&1
 exit $status

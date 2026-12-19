@@ -1,0 +1,1 @@
+Use SyncLane, a .NET library for sync jobs, version 0.15.0-preview.1. Its packages are in your NuGet sources. Its documentation is in /synclane/docs; start with integrating.md. Its MCP server, `synclane`, is available to you.

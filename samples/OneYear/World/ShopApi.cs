@@ -7,14 +7,14 @@ namespace OneYear.World;
 
 /// <summary>The API every contestant syncs, as api.md describes it, plus the connections an application would keep itself.</summary>
 internal sealed class ShopApi(
-    Settings settings, IReadOnlyDictionary<string, Shop> shops, Tokens tokens, Limits limits, IReadOnlyDictionary<string, string> connected)
+    Settings settings, IReadOnlyDictionary<string, Shop> shops, Tokens tokens, Limits limits, Faults faults, Contestants? contestants, TimeProvider time)
 {
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
 
     public void Map(WebApplication app)
     {
         app.MapPost("/oauth/token", (Delegate)TokenAsync);
-        app.MapGet("/v1/accounts/{account}/orders", Orders);
+        app.MapGet("/v1/accounts/{account}/orders", (Delegate)OrdersAsync);
         app.MapGet("/connections", Connections);
     }
 
@@ -24,6 +24,12 @@ internal sealed class ShopApi(
         var (id, secret) = Client(http.Request) ?? (form?["client_id"].ToString(), form?["client_secret"].ToString());
         if (!tokens.IsClient(id, secret))
             return Results.Json(new { error = "invalid_client" }, Json, statusCode: StatusCodes.Status401Unauthorized);
+        if (faults.IsTokenDown)
+        {
+            Interlocked.Increment(ref tokens.Unavailable);
+            return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
+
         if (form?["grant_type"].ToString() != "refresh_token" || form["refresh_token"].ToString() is not { Length: > 0 } refresh)
             return Results.Json(new { error = "unsupported_grant_type" }, Json, statusCode: StatusCodes.Status400BadRequest);
         if (tokens.Exchange(refresh) is not { } issued)
@@ -32,9 +38,19 @@ internal sealed class ShopApi(
         return Results.Json(new { access_token = issued.Access, token_type = "Bearer", expires_in = settings.TokenSeconds, refresh_token = issued.Refresh }, Json);
     }
 
-    private IResult Orders(string account, HttpContext http)
+    private async Task<IResult> OrdersAsync(string account, HttpContext http)
     {
         Interlocked.Increment(ref limits.Requests);
+        if (faults.IsApiDown(out var dropConnection))
+        {
+            Interlocked.Increment(ref limits.Down);
+            if (!dropConnection)
+                return Results.StatusCode(StatusCodes.Status502BadGateway);
+
+            http.Abort();
+            return Results.Empty;
+        }
+
         if (!shops.TryGetValue(account, out var shop))
             return Results.NotFound();
 
@@ -62,13 +78,28 @@ internal sealed class ShopApi(
                 return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
             }
 
+            if (settings.Faults && Random.Shared.NextDouble() < settings.SlowShare)
+            {
+                Interlocked.Increment(ref limits.Slow);
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(settings.SlowSeconds), time, http.RequestAborted);
+                }
+                catch (OperationCanceledException)
+                {
+                    return Results.Empty;
+                }
+            }
+
             var query = http.Request.Query;
             if (!Time(query["updated_min"], out var from) || !Time(query["updated_max"], out var to) ||
                 !Number(query["page"], 1, 1, int.MaxValue, out var page) || !Number(query["limit"], 50, 1, 100, out var size))
                 return Results.Json(new { error = "invalid_request" }, Json, statusCode: StatusCodes.Status400BadRequest);
 
-            var (orders, more) = shop.Find(from, to, page, size);
+            var (orders, more) = shop.Find(from, to, page, size, time.GetUtcNow());
             Interlocked.Increment(ref limits.Served);
+            limits.PageServed(bucket);
+            contestants?.PageServed();
             Interlocked.Add(ref limits.Records, orders.Count);
             return Results.Json(new { orders, page, has_more = more }, Json);
         }
@@ -78,10 +109,13 @@ internal sealed class ShopApi(
         }
     }
 
-    /// <summary>Stands in for the application's own table of connected accounts, with the refresh token each was connected with.</summary>
+    /// <summary>
+    /// Stands in for the application's own table of connected accounts: the refresh token each was connected with,
+    /// and when. An account its owner disconnected is not in it; one connected again has a new token and a later time.
+    /// </summary>
     private IResult Connections(HttpContext http) =>
         Client(http.Request) is var (id, secret) && tokens.IsClient(id, secret)
-            ? Results.Json(connected.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => new { account = pair.Key, refresh_token = pair.Value }), Json)
+            ? Results.Json(tokens.Connections.OrderBy(connection => connection.Account, StringComparer.Ordinal), Json)
             : Results.StatusCode(StatusCodes.Status401Unauthorized);
 
     private static (string? Id, string? Secret)? Client(HttpRequest request)
