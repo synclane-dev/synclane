@@ -1,0 +1,85 @@
+# One generation: the sandbox of the API, an empty PostgreSQL, and the container in which an AI assistant writes a
+# contestant. Started by generate.sh; with-synclane.yml adds SyncLane for side A.
+# The database accepts connections without a password and no port is published. It is a test bench; do not deploy it.
+name: oneyear-generate
+
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: contestant
+      POSTGRES_HOST_AUTH_METHOD: trust
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d contestant"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  sandbox:
+    build:
+      context: ../../..
+      dockerfile: samples/OneYear/Dockerfile
+    image: synclane-oneyear
+    command: ["sandbox"]
+    environment:
+      CLIENT_SECRET: ${CLIENT_SECRET:?generate.sh makes one up}
+      ACCOUNTS: 3
+      # Ten years of 20 s days: longer than any generation, so the data keeps changing while the assistant tries.
+      DAYS: 3650
+
+  generator:
+    build:
+      context: ../../..
+      dockerfile: samples/OneYear/Generation/Dockerfile
+      args:
+        CLAUDE_CODE_VERSION: ${CLAUDE_CODE_VERSION:-2.1.353}
+    image: synclane-oneyear-generator
+    environment:
+      SIDE: ${SIDE:?a or b}
+      MODEL: ${MODEL:-sonnet}
+      MAX_BUDGET_USD: ${MAX_BUDGET_USD:-}
+      SYNCLANE_VERSION: ${SYNCLANE_VERSION:-}
+      # Passed on only when set: an API key, or a token from `claude setup-token` to use a Claude subscription.
+      ANTHROPIC_API_KEY:
+      CLAUDE_CODE_OAUTH_TOKEN:
+      # What api.md promises the program, pointed at the sandbox, so the assistant can try what it writes.
+      API_URL: http://sandbox:8080
+      CLIENT_ID: one-year-test
+      CLIENT_SECRET: ${CLIENT_SECRET}
+      CONTESTANT_DB: Host=postgres;Username=postgres;Database=contestant
+      POLL_SECONDS: 10
+    volumes:
+      - ${GENERATE_ROOT:?generate.sh sets it}/task:/task:ro
+      - ${GENERATE_ROOT}/work:/work
+      - ${GENERATE_ROOT}/out:/out
+      # The assistant's own state, so the next step resumes the session where the last one stopped.
+      - ${GENERATE_ROOT}/claude:/home/dev/.claude
+    depends_on:
+      postgres:
+        condition: service_healthy
+      sandbox:
+        condition: service_started
+
+  # The check after step 2: a short, quiet world run of what the assistant wrote, judged as the test judges it. Started
+  # only by generate.sh, between steps.
+  world:
+    image: synclane-oneyear
+    profiles: ["gate"]
+    command: ["world"]
+    environment:
+      CLIENT_SECRET: ${CLIENT_SECRET}
+      CONTESTANT: ${CONTESTANT_NAME:-gate}
+      CONTESTANT_COMMAND: dotnet /contestant/Contestant.dll
+      CONTESTANT_DB: Host=postgres;Username=postgres;Database=gate
+      # The world starts the program in its own container, and a container started with `compose run` has no name on
+      # the network.
+      API_URL: http://localhost:8080
+      DAYS: 3
+      ACCOUNTS: 3
+      FAULTS: 0
+    volumes:
+      - ${GENERATE_ROOT}/gate/app:/contestant:ro
+      - ${GENERATE_ROOT}/gate/world:/results
+    depends_on:
+      postgres:
+        condition: service_healthy

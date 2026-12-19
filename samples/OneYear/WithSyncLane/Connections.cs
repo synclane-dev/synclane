@@ -7,8 +7,10 @@ using SyncLane.Http;
 namespace OneYear.WithSyncLane;
 
 /// <summary>
-/// The connected accounts. An application has them in its own table already; here the world hands them over, and a
-/// new one is kept with the refresh token it came with. A known one keeps the token it has, the latest of its rotation.
+/// The connected accounts. An application has them in its own table already; here the world hands them over. A new
+/// one is kept with the refresh token it came with; a known one keeps the token it has, the latest of its rotation,
+/// unless it was connected again since, when the new connection's token replaces it. A disconnected account is not
+/// listed, so SyncLane plans nothing for it until it is back.
 /// </summary>
 internal sealed class Connections(HttpClient http, Settings settings, ContestantDb db) : IOwnerSource
 {
@@ -22,15 +24,21 @@ internal sealed class Connections(HttpClient http, Settings settings, Contestant
         var connected = await response.Content.ReadFromJsonAsync<List<Connection>>(World.ShopApi.Json, cancellationToken) ?? [];
 
         await using var command = db.Source.CreateCommand(
-            "INSERT INTO public.connections (account, refresh_token) SELECT * FROM unnest(@accounts, @tokens) ON CONFLICT (account) DO NOTHING");
+            """
+            INSERT INTO public.connections (account, refresh_token, connected_at)
+            SELECT * FROM unnest(@accounts, @tokens, @times)
+            ON CONFLICT (account) DO UPDATE SET refresh_token = excluded.refresh_token, connected_at = excluded.connected_at
+            WHERE connections.connected_at < excluded.connected_at
+            """);
         command.Parameters.AddWithValue("accounts", connected.Select(connection => connection.Account).ToArray());
         command.Parameters.AddWithValue("tokens", connected.Select(connection => connection.RefreshToken).ToArray());
+        command.Parameters.AddWithValue("times", connected.Select(connection => connection.ConnectedAt).ToArray());
         await command.ExecuteNonQueryAsync(cancellationToken);
 
         return connected.Select(connection => new JobOwner(connection.Account)).ToList();
     }
 
-    private sealed record Connection(string Account, string RefreshToken);
+    private sealed record Connection(string Account, string RefreshToken, DateTimeOffset ConnectedAt);
 }
 
 /// <summary>Where the rotating refresh tokens live: saved the moment a new one is issued, so a restart picks up the latest.</summary>

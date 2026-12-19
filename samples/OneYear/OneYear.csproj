@@ -15,4 +15,11 @@
     <Content Include="WithSyncLane\orders.jsonc" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!-- Contestants written by an AI assistant, and the work of generating them, are projects of their own. -->
+  <ItemGroup>
+    <Compile Remove="Contestants/**;results/**" />
+    <Content Remove="Contestants/**;results/**" />
+    <None Remove="Contestants/**;results/**" />
+  </ItemGroup>
+
 </Project>

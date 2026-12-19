@@ -36,10 +36,10 @@ internal sealed record Settings
     public int PollSeconds { get; init; } = Int("POLL_SECONDS", 10);
 
     /// <summary>
-    /// How far back SyncLane starts each window before the last one ended. By default as long as the period, as the
-    /// integration guide says for an API that pages by number. Published with the results.
+    /// How far back SyncLane starts each window before the last one ended. By default the longer of the minute api.md
+    /// says a change can take to show up and the period, as the integration guide says. Published with the results.
     /// </summary>
-    public int OverlapSeconds { get; init; } = Int("OVERLAP_SECONDS", Int("POLL_SECONDS", 10));
+    public int OverlapSeconds { get; init; } = Int("OVERLAP_SECONDS", Math.Max(60, Int("POLL_SECONDS", 10)));
 
     /// <summary>How long contestants get to catch up once the year is over, before they are scored.</summary>
     public int CatchUpSeconds { get; init; } = Int("CATCH_UP_SECONDS", 180);
@@ -51,6 +51,67 @@ internal sealed record Settings
 
     /// <summary>Makes every run change the same orders in the same order.</summary>
     public int Seed { get; init; } = Int("SEED", 2026);
+
+    /// <summary>Runs the year with its calendar of faults (1) or as a quiet year with only the occasional 503 (0).</summary>
+    public bool Faults { get; init; } = Int("FAULTS", 1) == 1;
+
+    /// <summary>Faults in a year of 365 days; a shorter run gets its share, and at least one of each.</summary>
+    public int Kills { get; init; } = Int("KILLS", 24);
+
+    public int Deploys { get; init; } = Int("DEPLOYS", 12);
+
+    public int DatabaseOutages { get; init; } = Int("DATABASE_OUTAGES", 4);
+
+    public int DatabaseOutageSeconds { get; init; } = Int("DATABASE_OUTAGE_SECONDS", 30);
+
+    public int ApiOutages { get; init; } = Int("API_OUTAGES", 4);
+
+    public int ApiOutageSeconds { get; init; } = Int("API_OUTAGE_SECONDS", 120);
+
+    /// <summary>Spells in which the API holds every account to a lower limit than the one it publishes.</summary>
+    public int HiddenLimits { get; init; } = Int("HIDDEN_LIMITS", 6);
+
+    public int HiddenLimitSeconds { get; init; } = Int("HIDDEN_LIMIT_SECONDS", 300);
+
+    public int HiddenLimit { get; init; } = Int("HIDDEN_LIMIT", 2);
+
+    public int HiddenBurst { get; init; } = Int("HIDDEN_BURST", 3);
+
+    public int TokenOutages { get; init; } = Int("TOKEN_OUTAGES", 3);
+
+    public int TokenOutageSeconds { get; init; } = Int("TOKEN_OUTAGE_SECONDS", 60);
+
+    /// <summary>Accounts whose owner disconnects them and connects them again one to ten days later.</summary>
+    public int Disconnects { get; init; } = Int("DISCONNECTS", 3);
+
+    /// <summary>Accounts connected during the year, each with the orders of the days before it was connected.</summary>
+    public int NewAccounts { get; init; } = Int("NEW_ACCOUNTS", 5);
+
+    public int HistoryDays { get; init; } = Int("HISTORY_DAYS", 730);
+
+    /// <summary>The share of requests the API answers only after a long wait, and how long.</summary>
+    public double SlowShare { get; init; } = Double("SLOW_SHARE", 0.001);
+
+    public int SlowSeconds { get; init; } = Int("SLOW_SECONDS", 45);
+
+    /// <summary>The share of changes that reach the list late, and the longest delay: api.md says so.</summary>
+    public double LateShare { get; init; } = Double("LATE_SHARE", 0.005);
+
+    public int LateSeconds { get; init; } = Int("LATE_SECONDS", 60);
+
+    /// <summary>How long a killed contestant stays down, and how long two copies run together in a deploy.</summary>
+    public int RestartSeconds { get; init; } = Int("RESTART_SECONDS", 5);
+
+    public int DeployOverlapSeconds { get; init; } = Int("DEPLOY_OVERLAP_SECONDS", 30);
+
+    /// <summary>
+    /// The command that starts the contestant, run by <c>/bin/sh</c>. The world starts it, kills it and replaces it.
+    /// Empty means this program as the SyncLane contestant.
+    /// </summary>
+    public string ContestantCommand { get; init; } = Text("CONTESTANT_COMMAND", "");
+
+    /// <summary>The local port through which the contestant reaches its database, so the world can cut it off.</summary>
+    public int DatabaseProxyPort { get; init; } = Int("DATABASE_PROXY_PORT", 25432);
 
     public string ApiUrl { get; init; } = Text("API_URL", "http://world:8080");
 

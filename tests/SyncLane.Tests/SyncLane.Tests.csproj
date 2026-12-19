@@ -23,6 +23,11 @@
   <ItemGroup>
     <None Include="..\..\docs\schema.sql" Link="schema.sql" CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="..\..\samples\OneYear\Verdict.cs" Link="OneYear\Verdict.cs" />
+    <Compile Include="..\..\samples\OneYear\Settings.cs" Link="OneYear\Settings.cs" />
+    <Compile Include="..\..\samples\OneYear\World\Calendar.cs" Link="OneYear\Calendar.cs" />
+    <Compile Include="..\..\samples\OneYear\World\DatabaseProxy.cs" Link="OneYear\DatabaseProxy.cs" />
+    <Compile Include="..\..\samples\OneYear\World\Shop.cs" Link="OneYear\Shop.cs" />
+    <Compile Include="..\..\samples\OneYear\Generation\Audit.cs" Link="OneYear\Audit.cs" />
   </ItemGroup>
 
   <ItemGroup>

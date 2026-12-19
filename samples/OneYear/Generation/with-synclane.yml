@@ -1,0 +1,5 @@
+# Side A: SyncLane's packages and documentation, read-only, for the assistant that writes the contestant with it.
+services:
+  generator:
+    volumes:
+      - ${GENERATE_ROOT}/synclane:/synclane:ro

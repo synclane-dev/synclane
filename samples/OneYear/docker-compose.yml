@@ -1,4 +1,5 @@
-# The one-year test: PostgreSQL, the world (the API, the year and the judge) and a contestant. Start it with run.sh.
+# The one-year test: PostgreSQL and the world (the API, the year, its faults and the judge), which starts the
+# contestant itself so it can kill and replace it. Start it with run.sh.
 # The database accepts connections without a password and no port is published. It is a test bench; do not deploy it.
 
 x-oneyear: &oneyear
@@ -17,9 +18,10 @@ x-oneyear: &oneyear
     CHANGE_SHARE: ${CHANGE_SHARE:-0.3}
     FAILURE_RATE: ${FAILURE_RATE:-0.01}
     POLL_SECONDS: ${POLL_SECONDS:-10}
-    OVERLAP_SECONDS: ${OVERLAP_SECONDS:-${POLL_SECONDS:-10}}
+    OVERLAP_SECONDS: ${OVERLAP_SECONDS:-}
     CATCH_UP_SECONDS: ${CATCH_UP_SECONDS:-180}
     SEED: ${SEED:-2026}
+    FAULTS: ${FAULTS:-1}
 
 services:
   postgres:
@@ -36,18 +38,9 @@ services:
   world:
     <<: *oneyear
     command: ["world"]
+    stop_grace_period: 60s
     volumes:
       - ./results:/results
     depends_on:
       postgres:
         condition: service_healthy
-
-  synclane:
-    <<: *oneyear
-    command: ["synclane"]
-    stop_grace_period: 30s
-    depends_on:
-      postgres:
-        condition: service_healthy
-      world:
-        condition: service_started

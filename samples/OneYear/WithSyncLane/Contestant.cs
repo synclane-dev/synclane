@@ -31,8 +31,11 @@ internal static class Contestant
             {
                 queue.Concurrency = 8;
                 queue.Owners<Connections>();
+                // The horizon reaches back over the history an account brings when it is connected. It counts from
+                // midnight UTC, so it is a day longer.
                 queue.Windowed<HttpRecipeHandler>("orders",
-                    horizon: TimeSpan.FromHours(1), slice: TimeSpan.FromHours(1), every: TimeSpan.FromSeconds(settings.PollSeconds), overlap: TimeSpan.FromSeconds(settings.OverlapSeconds));
+                    horizon: TimeSpan.FromSeconds(settings.HistoryDays * settings.DaySeconds) + TimeSpan.FromDays(1), slice: TimeSpan.FromHours(1),
+                    every: TimeSpan.FromSeconds(settings.PollSeconds), overlap: TimeSpan.FromSeconds(settings.OverlapSeconds));
             });
         });
 
@@ -59,7 +62,7 @@ internal sealed class ContestantDb(NpgsqlDataSource source)
     {
         await using var command = Source.CreateCommand(
             $"""
-            CREATE TABLE IF NOT EXISTS public.connections (account text PRIMARY KEY, refresh_token text NOT NULL);
+            CREATE TABLE IF NOT EXISTS public.connections (account text PRIMARY KEY, refresh_token text NOT NULL, connected_at timestamptz NOT NULL);
             {PostgresSinkSchema.Script("synclane", "shop_orders")}
             CREATE OR REPLACE VIEW public.oneyear_orders AS
                 SELECT owner AS account, key AS id, (record ->> 'version')::int AS version FROM synclane.shop_orders;
