@@ -113,8 +113,13 @@ public sealed class WorldTests
 
         proxy.Cut(TimeSpan.FromSeconds(30));
         await Assert.ThrowsAnyAsync<Exception>(() => RoundTripAsync(open, "two"));
-        using var refused = await ConnectAsync(proxy.Port);
-        await Assert.ThrowsAnyAsync<Exception>(() => RoundTripAsync(refused, "three"));
+        // A refused connection is reset as soon as it is accepted; how fast the reset arrives decides whether connecting
+        // or the first round trip sees it, and either is a refusal.
+        await Assert.ThrowsAnyAsync<Exception>(async () =>
+        {
+            using var refused = await ConnectAsync(proxy.Port);
+            await RoundTripAsync(refused, "three");
+        });
 
         clock.Advance(TimeSpan.FromSeconds(31));
         using var again = await ConnectAsync(proxy.Port);
