@@ -20,6 +20,15 @@ if [ -n "$MAX_BUDGET_USD" ]; then
     set -- "$@" --max-budget-usd "$MAX_BUDGET_USD"
 fi
 
+# Claude Code keeps its settings file next to the folder it keeps the session in; the next step's container starts
+# without it, so it is brought back from the copy Claude Code leaves in that folder.
+if [ ! -f /home/dev/.claude.json ]; then
+    saved=$(ls -t /home/dev/.claude/backups/.claude.json.backup.* 2>/dev/null | head -n 1)
+    if [ -n "$saved" ]; then
+        cp "$saved" /home/dev/.claude.json
+    fi
+fi
+
 if [ -s /out/session ]; then
     set -- "$@" --resume "$(cat /out/session)"
 else
