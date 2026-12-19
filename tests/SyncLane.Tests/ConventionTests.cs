@@ -158,7 +158,7 @@ public partial class ConventionTests
             .Where(Directory.Exists)
             .SelectMany(folder => Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories))
             .Concat(new[] { "README.md", "CHANGELOG.md", "ARCHITECTURE.md", "CLAUDE.md", "CONTRIBUTING.md", "SECURITY.md" }.Select(file => Path.Combine(Root, file)).Where(File.Exists))
-            .Where(path => TextFile().IsMatch(path) && !BuildOutput().IsMatch(path));
+            .Where(path => TextFile().IsMatch(path) && !BuildOutput().IsMatch(path) && !BenchOutput().IsMatch(path));
 
     /// <summary>Line numbers of loop headers whose header or body awaits.</summary>
     private static IEnumerable<int> AwaitingLoops(SourceFile file)
@@ -245,6 +245,10 @@ public partial class ConventionTests
     /// </summary>
     [GeneratedRegex(@"whsec_[A-Za-z0-9+/]{24,}|gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,}|[sr]k_(live|test)_[A-Za-z0-9]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|shp(at|ss|ca|pa)_[a-fA-F0-9]{32}|glpat-[A-Za-z0-9_-]{20}|AIza[0-9A-Za-z_-]{35}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")]
     private static partial Regex SecretShaped();
+
+    /// <summary>What a run of the one-year test leaves: git-ignored, never published, and holding the tools' own files.</summary>
+    [GeneratedRegex(@"[\\/]samples[\\/]OneYear[\\/]results[\\/]")]
+    private static partial Regex BenchOutput();
 
     [GeneratedRegex(@"\.(cs|csproj|props|slnx|json|jsonc|md|yml|yaml|sql|http|env|txt|xml)$", RegexOptions.IgnoreCase)]
     private static partial Regex TextFile();
