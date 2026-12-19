@@ -50,6 +50,7 @@ internal static class Sandbox
         }
         catch (OperationCanceledException) when (stopping.IsCancellationRequested)
         {
+            // The sandbox is stopping, and the data stops changing with it.
         }
     }
 }

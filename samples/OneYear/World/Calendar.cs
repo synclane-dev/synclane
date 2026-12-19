@@ -78,7 +78,7 @@ internal static class Calendar
             }
         }
 
-        int Scaled(int perYear) => perYear <= 0 ? 0 : Math.Max(1, (int)Math.Round(perYear * settings.Days / 365.0));
+        int Scaled(int perYear) => perYear <= 0 ? 0 : Math.Max(1, (int)Math.Round(perYear * (double)settings.Days / 365));
 
         // Nothing in the first day, and everything over a day before the year ends, so the contestant can show it recovered.
         double Start(double lasts) => day + random.NextDouble() * Math.Max(0, year - lasts - 2 * day);

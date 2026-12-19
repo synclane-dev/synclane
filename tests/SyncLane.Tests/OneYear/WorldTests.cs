@@ -172,6 +172,7 @@ public sealed class WorldTests
                         }
                         catch (IOException)
                         {
+                            // The proxy broke the connection, which is what the test makes it do.
                         }
                     }
                 });
@@ -179,6 +180,7 @@ public sealed class WorldTests
         }
         catch (Exception exception) when (exception is SocketException or ObjectDisposedException)
         {
+            // The test stopped the listener.
         }
     }
 }

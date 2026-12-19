@@ -25,7 +25,7 @@ internal sealed class Limits(Settings settings, Faults faults, TimeProvider time
     public (double Seconds, string? Account, DateTimeOffset? Until) LongestSilence =>
         _buckets.IsEmpty
             ? (0, null, null)
-            : _buckets.Select(pair => (pair.Value.LongestSilence.TotalSeconds, (string?)pair.Key, pair.Value.SilenceEnded)).MaxBy(entry => entry.TotalSeconds);
+            : _buckets.Select(pair => (pair.Value.LongestSilence.TotalSeconds, pair.Key, pair.Value.SilenceEnded)).MaxBy(entry => entry.TotalSeconds);
 
     public Bucket For(string account) => _buckets.GetOrAdd(account, _ => new Bucket(settings.Burst));
 

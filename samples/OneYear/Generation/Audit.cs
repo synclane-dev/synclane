@@ -95,11 +95,8 @@ internal static partial class Audit
         var toolCalls = 0;
         var sawInit = false;
 
-        foreach (var line in transcript)
+        foreach (var entry in transcript.Select(Parse).Where(entry => entry is not null).Select(entry => entry!.Value))
         {
-            if (Parse(line) is not { } entry)
-                continue;
-
             var type = Text(entry, "type");
             if (type == "system" && Text(entry, "subtype") == "init")
             {
@@ -189,11 +186,9 @@ internal static partial class Audit
         if (side == Side.B && name.StartsWith("mcp__synclane", StringComparison.Ordinal))
             invalid.Add("The assistant without SyncLane used the synclane MCP server.");
 
-        foreach (var key in PathInputs)
-        {
-            if (input.ValueKind == JsonValueKind.Object && Text(input, key) is { Length: > 0 } path)
-                CheckPath(path, side, invalid, review);
-        }
+        var paths = input.ValueKind == JsonValueKind.Object ? PathInputs.Select(key => Text(input, key)).OfType<string>() : [];
+        foreach (var path in paths.Where(path => path.Length > 0))
+            CheckPath(path, side, invalid, review);
 
         if (name == "Bash" && input.ValueKind == JsonValueKind.Object && Text(input, "command") is { } command)
             CheckCommand(command, side, invalid, review);
@@ -216,24 +211,17 @@ internal static partial class Audit
 
     private static void CheckCommand(string command, Side side, List<string> invalid, List<string> review)
     {
-        foreach (Match url in Url().Matches(command))
-        {
-            if (!Hosts.Contains(url.Groups["host"].Value))
-                invalid.Add($"The assistant reached {url.Groups["host"].Value}, which it was not given.");
-        }
+        foreach (var host in Url().Matches(command).Select(url => url.Groups["host"].Value).Where(host => !Hosts.Contains(host)))
+            invalid.Add($"The assistant reached {host}, which it was not given.");
 
         if (side == Side.B && command.Contains("synclane", StringComparison.OrdinalIgnoreCase))
             invalid.Add($"The assistant without SyncLane ran a command that names it: {Shorten(command)}");
 
-        foreach (Match path in AbsolutePath().Matches(command))
-        {
-            var value = path.Value;
-            if (SyncLaneFolders.Any(folder => Under(value, folder)) || Allowed.Any(root => Under(value, root)) || value.StartsWith("/dev/", StringComparison.Ordinal))
-                continue;
-            if (value.StartsWith("/home/", StringComparison.Ordinal) || value.StartsWith("/root", StringComparison.Ordinal) ||
-                value.StartsWith("/Users/", StringComparison.Ordinal))
-                review.Add(value);
-        }
+        var outside = AbsolutePath().Matches(command).Select(path => path.Value).Where(value =>
+            !SyncLaneFolders.Any(folder => Under(value, folder)) && !Allowed.Any(root => Under(value, root)) &&
+            (value.StartsWith("/home/", StringComparison.Ordinal) || value.StartsWith("/root", StringComparison.Ordinal) ||
+             value.StartsWith("/Users/", StringComparison.Ordinal)));
+        review.AddRange(outside);
     }
 
     /// <summary>On side B, no project may reference SyncLane.</summary>
@@ -256,8 +244,8 @@ internal static partial class Audit
         foreach (var file in Files(folder))
         {
             var extension = Path.GetExtension(file).ToLowerInvariant();
-            if (lines.ContainsKey(extension))
-                lines[extension] += File.ReadLines(file).Count(line => line.Trim().Length > 0);
+            if (lines.TryGetValue(extension, out var counted))
+                lines[extension] = counted + File.ReadLines(file).Count(line => line.Trim().Length > 0);
         }
 
         return lines;
