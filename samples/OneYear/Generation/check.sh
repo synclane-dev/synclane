@@ -1,7 +1,7 @@
 # The checks between the steps of a generation, run by generate.sh inside the generator image while the assistant is
 # not working, with /gate mounted only for them, so the assistant never sees a check or its result.
 #   build   builds a copy of what the assistant left into /gate/app
-#   run     builds it, starts it for two minutes against the sandbox and an empty database, prints the orders it holds
+#   run     builds it, starts it for two minutes against a fresh sandbox and an empty database, prints the orders it holds
 #   fresh   makes the empty database a short world run gives the program
 #   drop    removes that database, so the assistant does not find it in the next step
 set -e
@@ -27,7 +27,7 @@ case "$1" in
     run)
         build
         fresh
-        CONTESTANT_DB="Host=postgres;Username=postgres;Database=gate" timeout 120 dotnet /gate/app/Contestant.dll > /gate/run.log 2>&1 || true
+        API_URL=http://gate-sandbox:8080 CONTESTANT_DB="Host=postgres;Username=postgres;Database=gate" timeout 120 dotnet /gate/app/Contestant.dll > /gate/run.log 2>&1 || true
         held=$(psql "host=postgres user=postgres dbname=gate" -tA -c "SELECT count(*) FROM oneyear_orders" 2>/dev/null || echo 0)
         drop
         echo "$held"
