@@ -308,6 +308,26 @@ internal sealed class JobStore(NpgsqlDataSource dataSource, JobSql sql) : IAsync
         return HoldOf(await command.ExecuteScalarAsync(cancellationToken));
     }
 
+    /// <summary>
+    /// Saves a page and wakes the jobs of the queue that failed before <paramref name="attemptStarted"/>. Returns whether
+    /// the job is still held, and how many jobs were woken.
+    /// </summary>
+    public async Task<(Hold Hold, int Woken)> CheckpointWakingAsync(
+        Job lease, string? cursor, int processed, DateTimeOffset now, DateTimeOffset leaseExpiresAt, DateTimeOffset attemptStarted,
+        CancellationToken cancellationToken)
+    {
+        await using var command = Held(sql.CheckpointWaking, lease, now);
+        command.Parameters.Add(Text("cursor", cursor));
+        command.Parameters.AddWithValue("processed", processed);
+        command.Parameters.AddWithValue("lease_expires_at", leaseExpiresAt.ToUniversalTime());
+        command.Parameters.AddWithValue("attempt_started", attemptStarted.ToUniversalTime());
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+            return (Hold.Lost, 0);
+
+        return (reader.GetBoolean(0) ? Hold.Paused : Hold.Held, reader.GetInt32(1));
+    }
+
     public async Task<Hold> HeartbeatAsync(Job lease, DateTimeOffset now, DateTimeOffset leaseExpiresAt, CancellationToken cancellationToken)
     {
         await using var command = Held(sql.Heartbeat, lease, now);

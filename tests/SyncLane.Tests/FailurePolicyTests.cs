@@ -17,9 +17,9 @@ public class FailurePolicyTests
     [InlineData(2, 30)]
     [InlineData(3, 60)]
     [InlineData(4, 120)]
-    [InlineData(5, 240)]
-    [InlineData(6, 480)]
-    public void The_delay_starts_at_fifteen_seconds_and_doubles_with_every_attempt(int attempt, int seconds)
+    [InlineData(5, 120)]
+    [InlineData(10, 120)]
+    public void The_delay_starts_at_fifteen_seconds_and_doubles_up_to_two_minutes(int attempt, int seconds)
     {
         var outcome = FailurePolicy.Decide(Queue, attempt, new TimeoutException("slow"), Now, Unspread);
 
@@ -33,6 +33,7 @@ public class FailurePolicyTests
             .Aggregate(TimeSpan.Zero, (sum, attempt) => sum + FailurePolicy.Delay(Queue, attempt, new TimeoutException("slow"), Unspread));
 
         Assert.True(waited >= TimeSpan.FromMinutes(15), $"A job is deferred after {waited.TotalMinutes:F1} minutes of failures.");
+        Assert.True(waited <= TimeSpan.FromMinutes(17), $"A job is deferred only after {waited.TotalMinutes:F1} minutes of failures.");
     }
 
     [Fact]
@@ -78,9 +79,9 @@ public class FailurePolicyTests
     {
         var failure = new TimeoutException("slow");
 
-        Assert.Equal(JobStatus.Failed, FailurePolicy.Decide(Queue, 6, failure, Now, Unspread).Status);
-        Assert.Equal(new FailureOutcome(JobStatus.Deferred, Now), FailurePolicy.Decide(Queue, 7, failure, Now, Unspread));
-        Assert.Equal(new FailureOutcome(JobStatus.Abandoned, Now), FailurePolicy.Decide(Queue, 8, failure, Now, Unspread));
+        Assert.Equal(JobStatus.Failed, FailurePolicy.Decide(Queue, 10, failure, Now, Unspread).Status);
+        Assert.Equal(new FailureOutcome(JobStatus.Deferred, Now), FailurePolicy.Decide(Queue, 11, failure, Now, Unspread));
+        Assert.Equal(new FailureOutcome(JobStatus.Abandoned, Now), FailurePolicy.Decide(Queue, 12, failure, Now, Unspread));
     }
 
     [Fact]

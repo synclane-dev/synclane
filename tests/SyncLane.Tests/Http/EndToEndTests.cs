@@ -150,6 +150,7 @@ public class EndToEndTests : PostgresTest
             {
                 queue.Handle<HttpRecipeHandler>("orders");
                 queue.RetryBaseDelay = TimeSpan.FromMilliseconds(100);
+                queue.RetryMaxDelay = TimeSpan.FromMilliseconds(400);
             });
         });
         builder.Services.AddSyncLaneHttp(http => http.Recipe("orders", recipe).WriteTo(sink));

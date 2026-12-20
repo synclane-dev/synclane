@@ -42,7 +42,7 @@ How the rows translate:
 - Each row becomes a job type ([step 5](#step-5-declare-the-queue)), or stays where it is when users wait for its answer ([D2](#d2-which-process-does-what)).
 - Each rule moves into the handler by **calling the code that implements it today**, not by copying it. A business rule keeps living in one place.
 - "Since the last run" becomes the job's window: SyncLane starts each recurring window where the last one ended, and `overlap` replaces the "minus 5 minutes".
-- "Retries 3 times, then logs" becomes the failure policy: retries after 15 seconds, doubling, for about a quarter of an hour, then `deferred`, then `abandoned`, all visible in the monitor. Where the API's outages last longer than that, raise `MaxAttempts` or `RetryBaseDelay` on the queue.
+- "Retries 3 times, then logs" becomes the failure policy: retries after 15 seconds, doubling up to two minutes, for about a quarter of an hour, then `deferred`, then `abandoned`, all visible in the monitor. When one job of the queue gets an answer again after failing, the others that failed with it run at once instead of waiting out their delay, so the data flows again within seconds of an outage's end. Where the API's outages last longer than a quarter of an hour, raise `MaxAttempts` on the queue.
 
 ## 2. Questions to answer first
 
@@ -237,7 +237,7 @@ The rules of a handler:
 - **Put no credential in the cursor.** It is stored in the table.
 - **If the API pages by number or offset, start again from the first page after a failed attempt.** `job.AttemptCount > 1` with a `Cursor` means the attempt that saved it failed: records that changed since then have moved, and going on from page 5 skips the ones that moved up. Start again once, and mark the cursor so a page that always fails does not start the job again each time. Recipes do this for you. A cursor the API returned points at a record and stays good.
 - **Draw a token before every request** when the API has a rate limit, with the same budget name everywhere that calls it, the web process included.
-- **Say what happened** with the three exceptions: `JobPostponedException` to wait without using an attempt, `JobThrottledException` when there is no budget, `JobAbandonedException` when a retry cannot help. Any other exception is a failure that is retried with backoff.
+- **Say what happened** with the three exceptions: `JobPostponedException` to wait without using an attempt, `JobThrottledException` when there is no budget, `JobAbandonedException` when a retry cannot help. Any other exception is a failure that is retried with backoff, and at once when another job of the queue gets an answer again after failing: a failure that only a fix to this owner's account can end belongs in `JobAbandonedException`.
 - **Pass the cancellation token on**, and do not catch `OperationCanceledException`.
 - Each page runs in a fresh DI scope; scoped services are new for every page.
 

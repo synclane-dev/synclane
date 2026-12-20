@@ -82,6 +82,11 @@ internal sealed partial class JobRunner(
     {
         var current = progress.Job;
 
+        // A job picked up again since its last saved page failed before, so its first page now is a recovery: an outage
+        // is over, for the jobs of the queue that failed in it too.
+        var recovering = current.AttemptCount >= 2;
+        var attemptStarted = current.HeartbeatAt ?? time.GetUtcNow();
+
         // Sequential: each page starts from the cursor the previous page returned.
         do
         {
@@ -96,7 +101,20 @@ internal sealed partial class JobRunner(
             var cursor = string.IsNullOrEmpty(page.NextCursor) ? null : page.NextCursor;
             var now = time.GetUtcNow();
 
-            var hold = await store.CheckpointAsync(current, cursor, page.Processed, now, now + queue.LeaseDuration, cancellationToken);
+            Hold hold;
+            if (recovering)
+            {
+                (hold, var woken) = await store.CheckpointWakingAsync(
+                    current, cursor, page.Processed, now, now + queue.LeaseDuration, attemptStarted, cancellationToken);
+                recovering = false;
+                if (woken > 0)
+                    LogWoke(woken, queue.Name, current.Id, current.Type);
+            }
+            else
+            {
+                hold = await store.CheckpointAsync(current, cursor, page.Processed, now, now + queue.LeaseDuration, cancellationToken);
+            }
+
             if (hold == Hold.Lost)
             {
                 LogLeaseLost(current.Id, current.Type, worker);
@@ -253,6 +271,9 @@ internal sealed partial class JobRunner(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Job {JobId} ({JobType}) was stopped by a pause and waits for the resume, without using an attempt.")]
     private partial void LogPaused(long jobId, string jobType);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Job {JobId} ({JobType}) got an answer again after a failed attempt, so {Count} jobs of queue {Queue} that failed before it run now instead of waiting out their delay.")]
+    private partial void LogWoke(int count, string queue, long jobId, string jobType);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Job {JobId} ({JobType}) completed with {Processed} records.")]
     private partial void LogCompleted(long jobId, string jobType, long processed);

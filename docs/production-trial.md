@@ -25,6 +25,7 @@ Run each once and write down what happened.
 | Rolling deploy | Deploy a new build one instance at a time while jobs run. | No job runs twice at once; no migration error. |
 | Two instances | Run two instances against the same table for a day. | Every job is created once; never two running jobs in one lane. |
 | Provider outage | Point one account at a wrong host for an hour. | Its jobs fail, back off, defer and finally abandon. Other accounts are not slowed down. Requeue brings it back from the cursor. |
+| Provider outage for everyone | Block the provider's host for every account for two minutes, at a firewall or a proxy. | Jobs fail and wait, at most two minutes each. Seconds after the block ends, one job gets an answer and the log says how many jobs of the queue run now; every account's data flows again within a poll interval of that. |
 | Revoked access | Revoke one account's token. | Its jobs end `abandoned` after one attempt if the handler throws `JobAbandonedException`. |
 
 ## Every day

@@ -217,7 +217,7 @@ Fencing covers what SyncLane writes. What the handler wrote to your own tables b
 
 | What happened | New status | When it runs again |
 | --- | --- | --- |
-| Exception, attempts left | `failed` | After `RetryBaseDelay`, doubled per attempt, plus up to a fifth that differs per job, capped at `RetryMaxDelay` |
+| Exception, attempts left | `failed` | After `RetryBaseDelay`, doubled per attempt, plus up to a fifth that differs per job, capped at `RetryMaxDelay`; at once when another job of its queue gets an answer again after failing |
 | `JobThrottledException` | `failed` | After the wait it named, or `ThrottleBaseDelay` doubled per attempt, capped at `ThrottleMaxDelay` |
 | `JobPostponedException` | `pending`, the attempt not counted | After the wait it named. A rate budget throws it when a token is far away, and a recipe with a budget when the API says "slow down" |
 | Its queue or owner is paused | `pending`, the attempt not counted, cut where it was | After the resume, from the last saved page |
@@ -229,6 +229,8 @@ Fencing covers what SyncLane writes. What the handler wrote to your own tables b
 The cursor and the processed count are never reset by a failure. Whatever status a job leaves `running` with, it comes back at the page it stopped on.
 
 **Attempts count failures since the last saved page.** A job that saves a page has shown that it works, so its count starts again. A job of a thousand pages that meets a timeout now and then, hours apart, finishes; a job that fails five times on the same page is deferred. Progress is never lost, because the cursor is saved, so a job that keeps making progress always reaches the end.
+
+**An outage ends for the whole queue at once.** When a job that failed saves its first page again, the API answers again, so the jobs of its queue that failed before that attempt began become `pending` and run now. Without it, each would sleep out its own delay, up to two minutes, and an outage's end would reach the owners one by one. A job is woken once per recovery, not again by every job that recovers beside it, and a woken attempt counts like any other, so a job that fails for a reason of its own is still deferred in time. Only a job that recovers wakes the others: a job that simply succeeds says nothing about the ones that failed, and one owner's broken server would otherwise be asked again after every success of the others.
 
 ### Why `deferred` exists
 

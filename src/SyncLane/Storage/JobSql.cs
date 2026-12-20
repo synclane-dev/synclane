@@ -340,6 +340,34 @@ internal sealed class JobSql
             RETURNING {PausedOver(schema, "j")}
             """;
 
+        // The first page a job saves after a failed attempt shows the API answers again, so the jobs of its queue that
+        // failed before this attempt began run now instead of sleeping out their delay: after an outage they would wake
+        // one by one, minutes apart. Only jobs that failed before it began, so each is woken once per recovery, not again
+        // by every job that recovers beside it. Served by jobs_due; announced by the status trigger, which wakes idle
+        // workers at once.
+        CheckpointWaking =
+            $"""
+            WITH kept AS (
+                UPDATE {table} AS j
+                SET cursor = @cursor,
+                    processed_count = j.processed_count + @processed,
+                    attempt_count = 1,
+                    heartbeat_at = @now,
+                    lease_expires_at = @lease_expires_at,
+                    updated_at = @now
+                WHERE {held}
+                RETURNING j.queue, {PausedOver(schema, "j")} AS paused
+            ),
+            woken AS (
+                UPDATE {table} AS w
+                SET status = 'pending', next_run_at = @now, updated_at = @now
+                FROM kept
+                WHERE w.queue = kept.queue AND w.status = 'failed' AND w.next_run_at > @now AND w.updated_at < @attempt_started
+                RETURNING w.id
+            )
+            SELECT kept.paused, (SELECT count(*)::int FROM woken) FROM kept
+            """;
+
         Heartbeat =
             $"""
             UPDATE {table} AS j
@@ -691,6 +719,9 @@ internal sealed class JobSql
     public string LeaseOrdered { get; }
 
     public string Checkpoint { get; }
+
+    /// <summary>Saves a page as <see cref="Checkpoint"/> does, and runs now the jobs of the queue that failed before the attempt began.</summary>
+    public string CheckpointWaking { get; }
 
     public string Heartbeat { get; }
 
