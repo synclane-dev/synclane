@@ -34,4 +34,22 @@ internal static class Slots
             end = start;
         }
     }
+
+    /// <summary>
+    /// Cuts the range between <paramref name="start"/> and <paramref name="end"/> into parts at multiples of
+    /// <paramref name="length"/> since the Unix epoch, newest first. The grid is fixed, so every instance that cuts the
+    /// same range cuts it in the same places, and only the newest part depends on <paramref name="end"/>.
+    /// </summary>
+    public static IEnumerable<JobWindow> Split(DateTimeOffset start, DateTimeOffset end, TimeSpan length)
+    {
+        while (end > start)
+        {
+            var cut = Period(end - TimeSpan.FromTicks(1), length, TimeSpan.Zero);
+            if (cut < start)
+                cut = start;
+
+            yield return new JobWindow(cut, end);
+            end = cut;
+        }
+    }
 }

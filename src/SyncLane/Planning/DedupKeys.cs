@@ -13,6 +13,10 @@ internal static class DedupKeys
 
     public static string Recurring(DateTimeOffset periodStart) => $"recurring:{Format(periodStart)}";
 
+    /// <summary>An older part of a recurring window that was cut because it was longer than a slice.</summary>
+    public static string RecurringPart(DateTimeOffset periodStart, DateTimeOffset partStart) =>
+        $"recurring:{Format(periodStart)}/{Format(partStart)}";
+
     public static string Loaded(DateTimeOffset start, DateTimeOffset end) => $"loaded:{Format(start)}/{Format(end)}";
 
     /// <summary>What every job made by a sync-now starts with; the rest only keeps it unique.</summary>

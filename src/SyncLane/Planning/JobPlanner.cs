@@ -70,8 +70,27 @@ internal static class JobPlanner
         if (rule.Overlap >= every && seen.CoveredBefore is { } before && before < start)
             start = before;
 
-        if (IsBefore(seen.LastRecurringAt, period) && until > from)
+        if (!IsBefore(seen.LastRecurringAt, period) || until <= from)
+            return;
+
+        // A window longer than a slice is what a slice was declared to avoid: a first window that starts at midnight, or
+        // one after an outage, can hold more pages than one job may read, and a job given up there would hand the same
+        // window to the next one. It is cut on a fixed grid instead, newest first, so what is new is read first.
+        var longest = rule.Slice > every ? rule.Slice : every;
+        if (until - start <= longest + rule.Overlap)
+        {
             missing.Add(Planned(owner, type, JobMode.Recurring, new JobWindow(start, until), DedupKeys.Recurring(period)) with { Replaces = seen.Abandoned });
+            return;
+        }
+
+        var newest = true;
+        foreach (var part in Slots.Split(start, until, longest))
+        {
+            missing.Add(newest
+                ? Planned(owner, type, JobMode.Recurring, part, DedupKeys.Recurring(period)) with { Replaces = seen.Abandoned }
+                : Planned(owner, type, JobMode.Recurring, part, DedupKeys.RecurringPart(period, part.Start)));
+            newest = false;
+        }
     }
 
     private static bool IsBefore(DateTimeOffset? last, DateTimeOffset period) =>

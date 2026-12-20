@@ -72,7 +72,7 @@ How the rows translate:
 | Q3 | Who is an **owner**: a connected account, store, tenant? Where are they stored, and what is a key that never changes? | The planner plans per owner. A key that changes reloads the owner's history. | The primary key of the table that holds connected accounts. |
 | Q4 | Do several owners share one set of credentials or one rate limit? | Owners that share a limit must share a lane and a budget key. | No: every owner has its own lane and key. |
 | Q5 | What rate limit does the API publish, per account? | It becomes the rate budget. | A generous ceiling with `start: 0.25`; the budget learns below it. |
-| Q6 | How much history is needed, and how many records does the largest owner have per month? | Sets `horizon` and `slice`. One slice is one job, the largest unit of work that cannot be split. | Horizon 30 days and slice 7 days for the trial; raise later, only the gap is fetched. |
+| Q6 | How much history is needed, and how many records does the largest owner have per month? | Sets `horizon` and `slice`. One slice is one job, the largest unit of work that cannot be split; a recurring window that grows longer than a slice, after an outage or on a new owner's first day, is read in slices too. | Horizon 30 days and slice 7 days for the trial; raise later, only the gap is fetched. |
 | Q7 | How fresh must the data be? Can records appear late, with an older date (the API's documentation may say "changes can take up to a minute to show up")? Does the API page by number or offset? | Sets `every` and `overlap`, and a recipe's `window.lateBy`. | `every` 15 minutes, `overlap` 10 minutes; `overlap` at least the delay the documentation states, and at least `every` when the API pages by number or offset. |
 | Q8 | Is the API a plain JSON list, page by page, or does it need business logic (several calls per page, reports, GraphQL, an SDK the project already uses)? | Recipe or handler ([decision D1](#d1-handler-or-recipe)). | Handler, if in doubt. |
 | Q9 | Where do the records go: tables the project already has, or new ones? | The handler or the sink writes them. Writes must be upserts. | The project's own tables, through its own data layer. |
@@ -2797,6 +2797,7 @@ You declare each job type as one of two kinds.
 
 - `initial` jobs that cover the range from the horizon to today in slices, newest first.
 - If `every` is set: one `recurring` job per period whose window starts where coverage ends (minus `overlap`) and ends at the time of planning. When the API pages by number or offset, set `overlap` to at least `every`: records that change while a window is read move the ones after them, and only a second read finds the one skipped. A recipe that does so with less logs a warning at start-up. With such an overlap, a window planned late is read twice as well: a slow page, a rate budget's pause or a restart makes the next window longer than the overlap, so the window after it reaches back to where that one's new part began. Once: the window that reads it again is new for only a period.
+- A recurring window longer than a slice (and the overlap) is cut into parts at multiples of `slice` since 1970, newest first: the first window of a new owner, which starts at midnight, or the one after an outage. A slice is the most one job should read, so a window that grew past it would otherwise run into the page limit, be given up, and hand the same window to the next one.
 
 ```
 today    = midnight UTC of the current day
@@ -2810,12 +2811,17 @@ if no recurring job of this type is outstanding and none was created in the curr
     from  = the newest window_end among all the owner's jobs of this type
     start = from - Overlap, or the oldest start of abandoned recurring jobs if that is earlier
     if Overlap >= every: start = the newest window_end before from, if that is earlier
-    insert recurring job (start, now), deleting those abandoned recurring jobs
+    if now - start <= max(Slice, every) + Overlap:
+        insert recurring job (start, now), deleting those abandoned recurring jobs
+    else:
+        cut (start, now) at multiples of max(Slice, every), newest first
+        insert the newest part as the recurring job, deleting those abandoned recurring jobs
+        insert each older part as a recurring job of its own
 ```
 
 `covered`, `from`, the window end before it and the creation times come from the summary; whether a job is outstanding or abandoned comes from the open rows, which clean-up never deletes.
 
-The inserts go through `INSERT ... ON CONFLICT DO NOTHING` on the unique index `(queue, owner, type, dedup_key)`. The key is `initial` for a snapshot, `initial:<window start>` for a slice of history and `recurring:<period start>` for a recurring job. So even if two instances compute the same plan at the same moment, each job is created once.
+The inserts go through `INSERT ... ON CONFLICT DO NOTHING` on the unique index `(queue, owner, type, dedup_key)`. The key is `initial` for a snapshot, `initial:<window start>` for a slice of history and `recurring:<period start>` for a recurring job, with `/<part start>` added for the older parts of one that was cut. So even if two instances compute the same plan at the same moment, each job is created once.
 
 ## What that gives you
 
@@ -2833,7 +2839,7 @@ These are the numbers from `PlanningTests`, which runs the planner against Postg
 
 And for what is new:
 
-- After an outage of any length, the next recurring job has **one** window that covers everything since coverage ended. Nothing has to be "caught up" by hand.
+- After an outage of any length, the next recurring round covers everything since coverage ended: one window, or slices of it newest first when it is longer than a slice. Nothing has to be "caught up" by hand.
 - While a recurring job is still pending or running, no second one is stacked behind it. The window of the next one simply starts where this one ends.
 - A new job type added to a queue is planned for every owner that is already connected, on the next round.
 
