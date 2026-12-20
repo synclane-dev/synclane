@@ -16,7 +16,7 @@ If your application pulls orders, products or anything else from an external API
 
 How a job runs, from the planner to a saved cursor and every way back when something fails ([How it works](docs/how-it-works.md) says it in words):
 
-![How a job runs: plan, take, run a page, save the cursor and complete; a failed page waits and continues from its cursor, steps aside after the fifth try and waits for an operator after one more; a worker that stops hands its job back, one that dies loses it to another slot when the lease runs out; and a 429 pauses the account's budget for every instance.](https://raw.githubusercontent.com/synclane-dev/synclane/main/docs/images/how-it-works.png)
+![How a job runs: plan, take, run a page, save the cursor and complete; a failed page waits and continues from its cursor, steps aside after the eleventh try and waits for an operator after one more; a worker that stops hands its job back, one that dies loses it to another slot when the lease runs out; and a 429 pauses the account's budget for every instance.](https://raw.githubusercontent.com/synclane-dev/synclane/main/docs/images/how-it-works.png)
 
 ## Why
 

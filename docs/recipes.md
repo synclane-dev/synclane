@@ -179,7 +179,7 @@ Every problem is reported before anything runs. `AddSyncLaneHttp` throws one `Sy
 | 401 to an OAuth 2.0 token kept from an earlier page | The token is renewed once and the page sent again. | |
 | 401, any other 403 | The job is abandoned at once. The same credentials will not work on the next try. | `SL5106` |
 | 408, 500, 502, 503, 504 | Sent again in the page after about one second, then five, or after a `Retry-After` of up to 30 seconds; each try draws from the rate budget. If the third answer is no better, or `Retry-After` asks for longer, the attempt fails and the job is retried with the queue's growing delay. One passing `503` costs a second, not the minute of a retry. | `SL5107` |
-| Other 5xx | Retried with the queue's growing delay. | `SL5107` |
+| Other 5xx | Retried with the queue's growing delay, or at once when another job of the queue gets an answer again. | `SL5107` |
 | No answer within `Timeout` | Retried. | `SL5108` |
 | DNS, connection, TLS or proxy failure | Retried. The message says which; the exception's own text is not kept. | `SL5109` |
 | 3xx | Abandoned. Redirects are not followed. | `SL5111` |

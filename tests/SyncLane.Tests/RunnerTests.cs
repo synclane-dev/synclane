@@ -180,17 +180,63 @@ public class RunnerTests : PostgresTest
     }
 
     [PostgresFact]
+    public async Task A_job_that_gets_an_answer_again_after_failing_wakes_the_jobs_of_its_queue_that_failed_before_it()
+    {
+        await EnqueueAsync(Noon, Planned("a", key: "1"), Planned("b", key: "1"), Planned("c", key: "1"), Planned("d", key: "1"));
+        await InsertRowAsync("e", JobMode.Initial, JobStatus.Failed, Noon.AddMinutes(-5), queue: "other");
+        await FailedAsync("a", due: Noon.AddSeconds(-1), at: Noon.AddMinutes(-1));
+        await FailedAsync("b", due: Noon.AddMinutes(2), at: Noon.AddMinutes(-1));
+        await FailedAsync("c", due: Noon.AddMinutes(2), at: Noon.AddMinutes(-1));
+        await FailedAsync("d", due: Noon.AddMinutes(2), at: Noon.AddMinutes(-1), status: "deferred");
+        await ExecuteAsync($"UPDATE {Schema}.jobs SET next_run_at = '{Noon.AddMinutes(2):O}', updated_at = '{Noon.AddMinutes(-1):O}' WHERE queue = 'other'");
+
+        var recovered = await RunAsync(new ScriptedHandler((_, _) => Task.FromResult(new JobPage(null, 1))), enqueue: false);
+
+        var jobs = (await JobsAsync()).ToDictionary(job => job.Owner);
+        Assert.Equal(JobStatus.Completed, recovered.Status);
+        Assert.Equal((JobStatus.Pending, Noon, 1), (jobs["b"].Status, jobs["b"].NextRunAt, jobs["b"].AttemptCount));
+        Assert.Equal((JobStatus.Pending, Noon), (jobs["c"].Status, jobs["c"].NextRunAt));
+        Assert.Equal((JobStatus.Deferred, Noon.AddMinutes(2)), (jobs["d"].Status, jobs["d"].NextRunAt));
+        Assert.Equal("failed", await ScalarAsync<string>($"SELECT status FROM {Schema}.jobs WHERE queue = 'other'"));
+    }
+
+    [PostgresFact]
+    public async Task A_job_that_succeeds_at_its_first_attempt_wakes_no_one()
+    {
+        await EnqueueAsync(Noon, Planned("a", key: "1"), Planned("b", key: "1"));
+        await FailedAsync("b", due: Noon.AddMinutes(2), at: Noon.AddMinutes(-1));
+
+        await RunAsync(new ScriptedHandler((_, _) => Task.FromResult(new JobPage(null, 1))), enqueue: false);
+
+        var waiting = (await JobsAsync()).Single(job => job.Owner == "b");
+        Assert.Equal((JobStatus.Failed, Noon.AddMinutes(2)), (waiting.Status, waiting.NextRunAt));
+    }
+
+    [PostgresFact]
+    public async Task A_job_that_failed_after_the_recovering_attempt_began_is_not_woken_by_it()
+    {
+        await EnqueueAsync(Noon, Planned("a", key: "1"), Planned("b", key: "1"));
+        await FailedAsync("a", due: Noon.AddSeconds(-1), at: Noon.AddMinutes(-1));
+        await FailedAsync("b", due: Noon.AddMinutes(2), at: Noon.AddSeconds(1));
+
+        await RunAsync(new ScriptedHandler((_, _) => Task.FromResult(new JobPage(null, 1))), enqueue: false);
+
+        var waiting = (await JobsAsync()).Single(job => job.Owner == "b");
+        Assert.Equal((JobStatus.Failed, Noon.AddMinutes(2)), (waiting.Status, waiting.NextRunAt));
+    }
+
+    [PostgresFact]
     public async Task A_job_that_keeps_taking_its_worker_down_is_abandoned_instead_of_running_forever()
     {
         var handler = new ScriptedHandler((_, _) => Task.FromResult(new JobPage(null, 1)));
         await EnqueueAsync(Noon, Planned("a", key: "1"));
-        // Seven regular attempts and the deferred one were all taken, and the worker went down each time.
-        await ExecuteAsync($"UPDATE {Schema}.jobs SET attempt_count = 8");
+        // Eleven regular attempts and the deferred one were all taken, and the worker went down each time.
+        await ExecuteAsync($"UPDATE {Schema}.jobs SET attempt_count = 12");
 
         var job = await RunAsync(handler, enqueue: false);
 
         Assert.Empty(handler.Cursors);
-        Assert.Equal((JobStatus.Abandoned, 9), (job.Status, job.AttemptCount));
+        Assert.Equal((JobStatus.Abandoned, 13), (job.Status, job.AttemptCount));
     }
 
     [PostgresFact]
@@ -299,6 +345,10 @@ public class RunnerTests : PostgresTest
 
         Task<string?> CountedAsync() => ScalarAsync<string>($"SELECT sum(pages) || ' pages, ' || sum(page_ms) || ' ms' FROM {Schema}.job_stats");
     }
+
+    private Task<int> FailedAsync(string owner, DateTimeOffset due, DateTimeOffset at, string status = "failed") =>
+        ExecuteAsync($"UPDATE {Schema}.jobs SET status = '{status}', attempt_count = 1, error = 'TimeoutException: slow', " +
+                     $"next_run_at = '{due:O}', updated_at = '{at:O}' WHERE queue = '{Queue}' AND owner = '{owner}'");
 
     private async Task<Job> RunAsync(ScriptedHandler handler, QueueOptions? queue = null, bool enqueue = true)
     {

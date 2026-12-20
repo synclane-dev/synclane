@@ -61,7 +61,7 @@ How the rows translate:
 - Each row becomes a job type ([step 5](#step-5-declare-the-queue)), or stays where it is when users wait for its answer ([D2](#d2-which-process-does-what)).
 - Each rule moves into the handler by **calling the code that implements it today**, not by copying it. A business rule keeps living in one place.
 - "Since the last run" becomes the job's window: SyncLane starts each recurring window where the last one ended, and `overlap` replaces the "minus 5 minutes".
-- "Retries 3 times, then logs" becomes the failure policy: retries after 15 seconds, doubling, for about a quarter of an hour, then `deferred`, then `abandoned`, all visible in the monitor. Where the API's outages last longer than that, raise `MaxAttempts` or `RetryBaseDelay` on the queue.
+- "Retries 3 times, then logs" becomes the failure policy: retries after 15 seconds, doubling up to two minutes, for about a quarter of an hour, then `deferred`, then `abandoned`, all visible in the monitor. When one job of the queue gets an answer again after failing, the others that failed with it run at once instead of waiting out their delay, so the data flows again within seconds of an outage's end. Where the API's outages last longer than a quarter of an hour, raise `MaxAttempts` on the queue.
 
 ## 2. Questions to answer first
 
@@ -256,7 +256,7 @@ The rules of a handler:
 - **Put no credential in the cursor.** It is stored in the table.
 - **If the API pages by number or offset, start again from the first page after a failed attempt.** `job.AttemptCount > 1` with a `Cursor` means the attempt that saved it failed: records that changed since then have moved, and going on from page 5 skips the ones that moved up. Start again once, and mark the cursor so a page that always fails does not start the job again each time. Recipes do this for you. A cursor the API returned points at a record and stays good.
 - **Draw a token before every request** when the API has a rate limit, with the same budget name everywhere that calls it, the web process included.
-- **Say what happened** with the three exceptions: `JobPostponedException` to wait without using an attempt, `JobThrottledException` when there is no budget, `JobAbandonedException` when a retry cannot help. Any other exception is a failure that is retried with backoff.
+- **Say what happened** with the three exceptions: `JobPostponedException` to wait without using an attempt, `JobThrottledException` when there is no budget, `JobAbandonedException` when a retry cannot help. Any other exception is a failure that is retried with backoff, and at once when another job of the queue gets an answer again after failing: a failure that only a fix to this owner's account can end belongs in `JobAbandonedException`.
 - **Pass the cancellation token on**, and do not catch `OperationCanceledException`.
 - Each page runs in a fresh DI scope; scoped services are new for every page.
 
@@ -847,7 +847,7 @@ Every problem is reported before anything runs. `AddSyncLaneHttp` throws one `Sy
 | 401 to an OAuth 2.0 token kept from an earlier page | The token is renewed once and the page sent again. | |
 | 401, any other 403 | The job is abandoned at once. The same credentials will not work on the next try. | `SL5106` |
 | 408, 500, 502, 503, 504 | Sent again in the page after about one second, then five, or after a `Retry-After` of up to 30 seconds; each try draws from the rate budget. If the third answer is no better, or `Retry-After` asks for longer, the attempt fails and the job is retried with the queue's growing delay. One passing `503` costs a second, not the minute of a retry. | `SL5107` |
-| Other 5xx | Retried with the queue's growing delay. | `SL5107` |
+| Other 5xx | Retried with the queue's growing delay, or at once when another job of the queue gets an answer again. | `SL5107` |
 | No answer within `Timeout` | Retried. | `SL5108` |
 | DNS, connection, TLS or proxy failure | Retried. The message says which; the exception's own text is not kept. | `SL5109` |
 | 3xx | Abandoned. Redirects are not followed. | `SL5111` |
@@ -2107,7 +2107,7 @@ If your application pulls orders, products or anything else from an external API
 
 How a job runs, from the planner to a saved cursor and every way back when something fails ([How it works](docs/how-it-works.md) says it in words):
 
-![How a job runs: plan, take, run a page, save the cursor and complete; a failed page waits and continues from its cursor, steps aside after the fifth try and waits for an operator after one more; a worker that stops hands its job back, one that dies loses it to another slot when the lease runs out; and a 429 pauses the account's budget for every instance.](https://raw.githubusercontent.com/synclane-dev/synclane/main/docs/images/how-it-works.png)
+![How a job runs: plan, take, run a page, save the cursor and complete; a failed page waits and continues from its cursor, steps aside after the eleventh try and waits for an operator after one more; a worker that stops hands its job back, one that dies loses it to another slot when the lease runs out; and a 429 pauses the account's budget for every instance.](https://raw.githubusercontent.com/synclane-dev/synclane/main/docs/images/how-it-works.png)
 
 ## Why
 
@@ -2451,9 +2451,9 @@ Every setting has a default that is right for most installations; set one only f
 | `MaxBudgetWait` | 30 seconds | The longest a request waits for a budget's token inside a job; a longer wait postpones the job. |
 | `queue.Concurrency` | `1` | Jobs of the queue one process runs at once. `1` makes the queue strictly sequential. |
 | `queue.Ordered` | `false` | Take each lane's jobs strictly in the order they were created: one that failed or was abandoned holds the jobs behind it until it completes or is skipped. Only that queue and lane wait. See [Ordered queues](operations.md#ordered-queues). |
-| `queue.MaxAttempts` | `7` | Attempts in a row without saving a page before a job is deferred. With the default delays, about 16 minutes of failures. |
+| `queue.MaxAttempts` | `11` | Attempts in a row without saving a page before a job is deferred. With the default delays, about 16 minutes of failures. |
 | `queue.LeaseDuration` | 1 minute | How long a silent worker keeps its job: how long a job and its lane wait after their process died. |
-| `queue.RetryBaseDelay`, `RetryMaxDelay` | 15 seconds, 1 hour | Delay after a failure: base, doubled per attempt, up to a fifth more per job, capped. |
+| `queue.RetryBaseDelay`, `RetryMaxDelay` | 15 seconds, 2 minutes | Delay after a failure: base, doubled per attempt, up to a fifth more per job, capped. A job of the queue that gets an answer again after failing wakes the others that failed before it. |
 | `queue.ThrottleBaseDelay`, `ThrottleMaxDelay` | 5 minutes, 30 minutes | The same for a `JobThrottledException` that names no wait. |
 
 ## Settings from configuration
@@ -2714,7 +2714,7 @@ Fencing covers what SyncLane writes. What the handler wrote to your own tables b
 
 | What happened | New status | When it runs again |
 | --- | --- | --- |
-| Exception, attempts left | `failed` | After `RetryBaseDelay`, doubled per attempt, plus up to a fifth that differs per job, capped at `RetryMaxDelay` |
+| Exception, attempts left | `failed` | After `RetryBaseDelay`, doubled per attempt, plus up to a fifth that differs per job, capped at `RetryMaxDelay`; at once when another job of its queue gets an answer again after failing |
 | `JobThrottledException` | `failed` | After the wait it named, or `ThrottleBaseDelay` doubled per attempt, capped at `ThrottleMaxDelay` |
 | `JobPostponedException` | `pending`, the attempt not counted | After the wait it named. A rate budget throws it when a token is far away, and a recipe with a budget when the API says "slow down" |
 | Its queue or owner is paused | `pending`, the attempt not counted, cut where it was | After the resume, from the last saved page |
@@ -2726,6 +2726,8 @@ Fencing covers what SyncLane writes. What the handler wrote to your own tables b
 The cursor and the processed count are never reset by a failure. Whatever status a job leaves `running` with, it comes back at the page it stopped on.
 
 **Attempts count failures since the last saved page.** A job that saves a page has shown that it works, so its count starts again. A job of a thousand pages that meets a timeout now and then, hours apart, finishes; a job that fails five times on the same page is deferred. Progress is never lost, because the cursor is saved, so a job that keeps making progress always reaches the end.
+
+**An outage ends for the whole queue at once.** When a job that failed saves its first page again, the API answers again, so the jobs of its queue that failed before that attempt began become `pending` and run now. Without it, each would sleep out its own delay, up to two minutes, and an outage's end would reach the owners one by one. A job is woken once per recovery, not again by every job that recovers beside it, and a woken attempt counts like any other, so a job that fails for a reason of its own is still deferred in time. Only a job that recovers wakes the others: a job that simply succeeds says nothing about the ones that failed, and one owner's broken server would otherwise be asked again after every success of the others.
 
 ### Why `deferred` exists
 
@@ -3128,7 +3130,7 @@ More instances or more slots make more accounts load side by side. They do not m
 
 **Per environment.** Every number here can come from configuration instead of code, with `AddSyncLane(configuration, ...)`: see [Settings from configuration](configuration.md#settings-from-configuration). Raise `Concurrency` or widen `every` in one environment without a deploy.
 
-**`MaxAttempts`** counts pick-ups since the job last saved a page, so it limits failures in a row, not over a job's life. A throttle counts only when the recipe or handler has no rate budget; with one, the budget's pause is what protects the API, and the job is postponed instead. With the defaults a job that keeps failing on one page is deferred after about fifteen minutes of ordinary failures, or more than an hour of unbudgeted throttling.
+**`MaxAttempts`** counts pick-ups since the job last saved a page, so it limits failures in a row, not over a job's life. A throttle counts only when the recipe or handler has no rate budget; with one, the budget's pause is what protects the API, and the job is postponed instead. With the defaults a job that keeps failing on one page is deferred after about fifteen minutes of ordinary failures, asked again at most every two minutes,, or more than an hour of unbudgeted throttling.
 
 A job whose budget keeps being refused waits as long as the budget's pause, which grows to five minutes, and is never deferred for it: it shows as `pending` with an `SL5105` error, and `synclane.budget.paused` grows. That is the signal to look at the account.
 
@@ -3368,6 +3370,7 @@ Run each once and write down what happened.
 | Rolling deploy | Deploy a new build one instance at a time while jobs run. | No job runs twice at once; no migration error. |
 | Two instances | Run two instances against the same table for a day. | Every job is created once; never two running jobs in one lane. |
 | Provider outage | Point one account at a wrong host for an hour. | Its jobs fail, back off, defer and finally abandon. Other accounts are not slowed down. Requeue brings it back from the cursor. |
+| Provider outage for everyone | Block the provider's host for every account for two minutes, at a firewall or a proxy. | Jobs fail and wait, at most two minutes each. Seconds after the block ends, one job gets an answer and the log says how many jobs of the queue run now; every account's data flows again within a poll interval of that. |
 | Revoked access | Revoke one account's token. | Its jobs end `abandoned` after one attempt if the handler throws `JobAbandonedException`. |
 
 ## Every day
