@@ -176,7 +176,7 @@ internal sealed partial class JobRunner(
         if (FailurePolicy.Postponement(exception) is { } delay)
             return await PostponeAsync(job, worker, ErrorText.Describe(exception), now + delay, now);
 
-        var outcome = FailurePolicy.Decide(queue, job.AttemptCount, exception, now);
+        var outcome = FailurePolicy.Decide(queue, job.AttemptCount, exception, now, job.Id);
         var error = ErrorText.Describe(exception);
         activity?.SetStatus(ActivityStatusCode.Error, error);
 

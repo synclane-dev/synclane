@@ -70,7 +70,9 @@ public class RunnerTests : PostgresTest
         var completed = await RunAsync(handler);
 
         Assert.Equal((JobStatus.Failed, "2", 100L, 1), (failed.Status, failed.Cursor, failed.ProcessedCount, failed.AttemptCount));
-        Assert.Equal(("TimeoutException: No answer in 30 s.", Noon.AddMinutes(1)), (failed.Error, failed.NextRunAt));
+        Assert.Equal("TimeoutException: No answer in 30 s.", failed.Error);
+        // Fifteen seconds, and up to a fifth more for this job.
+        Assert.InRange(failed.NextRunAt, Noon.AddSeconds(15), Noon.AddSeconds(18));
         Assert.Equal([null, "2", "2", "3"], handler.Cursors);
         // The second run saved pages, so it is the job's first attempt since its last progress.
         Assert.Equal((JobStatus.Completed, 240L, 1), (completed.Status, completed.ProcessedCount, completed.AttemptCount));
@@ -182,12 +184,13 @@ public class RunnerTests : PostgresTest
     {
         var handler = new ScriptedHandler((_, _) => Task.FromResult(new JobPage(null, 1)));
         await EnqueueAsync(Noon, Planned("a", key: "1"));
-        await ExecuteAsync($"UPDATE {Schema}.jobs SET attempt_count = 6");
+        // Seven regular attempts and the deferred one were all taken, and the worker went down each time.
+        await ExecuteAsync($"UPDATE {Schema}.jobs SET attempt_count = 8");
 
         var job = await RunAsync(handler, enqueue: false);
 
         Assert.Empty(handler.Cursors);
-        Assert.Equal((JobStatus.Abandoned, 7), (job.Status, job.AttemptCount));
+        Assert.Equal((JobStatus.Abandoned, 9), (job.Status, job.AttemptCount));
     }
 
     [PostgresFact]

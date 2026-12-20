@@ -53,7 +53,8 @@ public class LearningGateTests(ITestOutputHelper output) : PostgresTest
     /// without saying so. During those minutes the budget keeps at least 80% of what the API still gives, once they are
     /// over it serves at that pace or better, and by the end of the run it is back to at least 80% of the documented
     /// limit: a recurring sync that sends a few pages every ten seconds and then catches up 60 pages at once, and a worker
-    /// that never stops.
+    /// that never stops. The worker, whose demand outgrows any rate, is back to 80% of the documented limit within three
+    /// minutes of the lower limit's end: once its rate reaches the one last refused without a refusal, the limit has risen.
     /// </summary>
     [PostgresTheory]
     [InlineData("a few pages every ten seconds, then 60 at once")]
@@ -71,7 +72,7 @@ public class LearningGateTests(ITestOutputHelper output) : PostgresTest
         var share = (double)result.Throttled / (result.Served + result.Throttled);
         output.WriteLine($"{scenario}: {share:P2} throttled, rate {result.RateAtEndOfLimit:F2} as the lower limit ends, " +
             (windows ? $"60 pages caught up in {result.SpikeServedIn.TotalSeconds:F1} s" : $"{result.ServedAfter / (13 * 60.0):F2} a second after it") +
-            $", rate {result.RateAtEnd:F2} at the end");
+            $", rate {result.RateAtEnd:F2} at the end, 80% of the limit {result.RecoveredIn.TotalSeconds:F0} s after the lower one");
         Assert.True(share < 0.01, $"{share:P2} of requests were throttled.");
         Assert.True(result.RateAtEndOfLimit >= 0.8 * 2, $"The budget's rate fell to {result.RateAtEndOfLimit:F2} while the API allowed 2 a second.");
         if (windows)
@@ -79,6 +80,8 @@ public class LearningGateTests(ITestOutputHelper output) : PostgresTest
         else
             Assert.True(result.ServedAfter / (13 * 60.0) >= 0.8 * 2, $"After the lower limit, {result.ServedAfter / (13 * 60.0):F2} a second were served.");
         Assert.True(result.RateAtEnd >= 0.8 * 5, $"The budget's rate was {result.RateAtEnd:F2} at the end, against a limit of 5 a second.");
+        if (!windows)
+            Assert.True(result.RecoveredIn <= TimeSpan.FromMinutes(3), $"The rate took {result.RecoveredIn.TotalSeconds:F0} s to reach 80% of the limit again.");
     }
 
     private async Task<double> RateAsync()
@@ -174,8 +177,9 @@ public class LearningGateTests(ITestOutputHelper output) : PostgresTest
         private long _spikeLeft = -1;
         private DateTimeOffset _spikeStarted;
         private TimeSpan _spikeServedIn;
+        private TimeSpan _recoveredIn = TimeSpan.MaxValue;
 
-        public async Task<(int Served, int Throttled, double RateAtEndOfLimit, TimeSpan SpikeServedIn, int ServedAfter, double RateAtEnd)> RunAsync(
+        public async Task<(int Served, int Throttled, double RateAtEndOfLimit, TimeSpan SpikeServedIn, int ServedAfter, double RateAtEnd, TimeSpan RecoveredIn)> RunAsync(
             TimeSpan duration, int? pagesPerTenSeconds, TimeSpan spikeAt, int spike)
         {
             if (pagesPerTenSeconds is { } pages)
@@ -196,6 +200,15 @@ public class LearningGateTests(ITestOutputHelper output) : PostgresTest
             }
 
             At(Noon + server.To, async () => _rateAtEndOfLimit = await rate());
+            for (var at = server.To; at < duration; at += TimeSpan.FromSeconds(5))
+            {
+                var since = at - server.To;
+                At(Noon + at, async () =>
+                {
+                    if (_recoveredIn == TimeSpan.MaxValue && await rate() >= 0.8 * 5)
+                        _recoveredIn = since;
+                });
+            }
 
             // Sequential: a simulation runs its events in the order of their time.
             while (_events.TryDequeue(out var next, out var at) && at.Item1 <= Noon + duration)
@@ -204,7 +217,7 @@ public class LearningGateTests(ITestOutputHelper output) : PostgresTest
                 await next();
             }
 
-            return (_served, _throttled, _rateAtEndOfLimit, _spikeServedIn, _servedAfter, await rate());
+            return (_served, _throttled, _rateAtEndOfLimit, _spikeServedIn, _servedAfter, await rate(), _recoveredIn);
         }
 
         private void At(DateTimeOffset at, Func<Task> action) => _events.Enqueue(action, (at, _order++));

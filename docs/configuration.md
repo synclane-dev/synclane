@@ -20,9 +20,9 @@ Every setting has a default that is right for most installations; set one only f
 | `MaxBudgetWait` | 30 seconds | The longest a request waits for a budget's token inside a job; a longer wait postpones the job. |
 | `queue.Concurrency` | `1` | Jobs of the queue one process runs at once. `1` makes the queue strictly sequential. |
 | `queue.Ordered` | `false` | Take each lane's jobs strictly in the order they were created: one that failed or was abandoned holds the jobs behind it until it completes or is skipped. Only that queue and lane wait. See [Ordered queues](operations.md#ordered-queues). |
-| `queue.MaxAttempts` | `5` | Attempts in a row without saving a page before a job is deferred. |
+| `queue.MaxAttempts` | `7` | Attempts in a row without saving a page before a job is deferred. With the default delays, about 16 minutes of failures. |
 | `queue.LeaseDuration` | 1 minute | How long a silent worker keeps its job: how long a job and its lane wait after their process died. |
-| `queue.RetryBaseDelay`, `RetryMaxDelay` | 1 minute, 1 hour | Delay after a failure: base, doubled per attempt, capped. |
+| `queue.RetryBaseDelay`, `RetryMaxDelay` | 15 seconds, 1 hour | Delay after a failure: base, doubled per attempt, up to a fifth more per job, capped. |
 | `queue.ThrottleBaseDelay`, `ThrottleMaxDelay` | 5 minutes, 30 minutes | The same for a `JobThrottledException` that names no wait. |
 
 ## Settings from configuration

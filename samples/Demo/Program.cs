@@ -28,6 +28,8 @@ builder.Services.AddSyncLane(lane =>
     {
         queue.Concurrency = 3;
         queue.LeaseDuration = TimeSpan.FromSeconds(30);
+        // Short waits and fewer attempts than the defaults, so the slice that always fails gives up within a minute.
+        queue.MaxAttempts = 5;
         queue.RetryBaseDelay = TimeSpan.FromSeconds(2);
         queue.RetryMaxDelay = TimeSpan.FromSeconds(15);
         queue.ThrottleBaseDelay = TimeSpan.FromSeconds(3);

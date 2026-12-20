@@ -6,7 +6,7 @@ namespace SyncLane.Running;
 /// </summary>
 internal static class FailurePolicy
 {
-    public static FailureOutcome Decide(QueueOptions queue, int attempt, Exception exception, DateTimeOffset now)
+    public static FailureOutcome Decide(QueueOptions queue, int attempt, Exception exception, DateTimeOffset now, long jobId)
     {
         if (Find<JobAbandonedException>(exception) is not null || attempt > queue.MaxAttempts)
             return new FailureOutcome(JobStatus.Abandoned, now);
@@ -14,16 +14,29 @@ internal static class FailurePolicy
         if (attempt == queue.MaxAttempts)
             return new FailureOutcome(JobStatus.Deferred, now);
 
-        return new FailureOutcome(JobStatus.Failed, now + Delay(queue, attempt, exception));
+        return new FailureOutcome(JobStatus.Failed, now + Delay(queue, attempt, exception, jobId));
     }
 
-    public static TimeSpan Delay(QueueOptions queue, int attempt, Exception exception)
+    /// <summary>
+    /// The wait before the next attempt. A failure's wait is spread by up to a fifth of itself, by job: an outage fails
+    /// every owner's job within seconds, and without the spread they would all try again in the same second when it ends.
+    /// The spread comes from the job's id, so a job always waits the same and tests can count on it, and it only adds, so
+    /// no job runs out of attempts sooner than the delays promise.
+    /// </summary>
+    public static TimeSpan Delay(QueueOptions queue, int attempt, Exception exception, long jobId)
     {
         if (Find<JobThrottledException>(exception) is not { } throttled)
-            return Backoff(attempt, queue.RetryBaseDelay, queue.RetryMaxDelay);
+        {
+            var delay = Backoff(attempt, queue.RetryBaseDelay, queue.RetryMaxDelay);
+            var spread = TimeSpan.FromTicks((long)(delay.Ticks * Spread(jobId)));
+            return delay + spread < queue.RetryMaxDelay ? delay + spread : queue.RetryMaxDelay;
+        }
 
         return throttled.RetryAfter ?? Backoff(attempt, queue.ThrottleBaseDelay, queue.ThrottleMaxDelay);
     }
+
+    /// <summary>A share between 0 and 0.2 that looks random across jobs and never changes for one.</summary>
+    public static double Spread(long jobId) => (((ulong)jobId * 0x9E3779B97F4A7C15UL) >> 44) / (double)(1UL << 20) * 0.2;
 
     public static TimeSpan Backoff(int attempt, TimeSpan baseDelay, TimeSpan maxDelay)
     {
