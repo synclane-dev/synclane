@@ -99,7 +99,7 @@ public sealed class HttpRecipeHandler : IJobHandler
     /// <summary>
     /// Sends the page's request and returns its answer, or throws the exception that gives the right outcome. An answer
     /// that is usually gone a moment later is tried again here: failing the attempt instead would hold the owner's data
-    /// back by the queue's retry delay, a minute at first, for one 503 in a hundred.
+    /// back by the queue's retry delay, fifteen seconds at first, for one 503 in a hundred.
     /// </summary>
     private async Task<Answer> FetchAsync(
         CompiledRecipe recipe, Job job, PageRequest page, AuthContext? auth, Budget? budget, CancellationToken cancellationToken)

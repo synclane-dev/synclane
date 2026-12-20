@@ -217,7 +217,7 @@ Fencing covers what SyncLane writes. What the handler wrote to your own tables b
 
 | What happened | New status | When it runs again |
 | --- | --- | --- |
-| Exception, attempts left | `failed` | After `RetryBaseDelay`, doubled per attempt, capped at `RetryMaxDelay` |
+| Exception, attempts left | `failed` | After `RetryBaseDelay`, doubled per attempt, plus up to a fifth that differs per job, capped at `RetryMaxDelay` |
 | `JobThrottledException` | `failed` | After the wait it named, or `ThrottleBaseDelay` doubled per attempt, capped at `ThrottleMaxDelay` |
 | `JobPostponedException` | `pending`, the attempt not counted | After the wait it named. A rate budget throws it when a token is far away, and a recipe with a budget when the API says "slow down" |
 | Its queue or owner is paused | `pending`, the attempt not counted, cut where it was | After the resume, from the last saved page |

@@ -9,16 +9,43 @@ public class FailurePolicyTests
     private static readonly QueueOptions Queue =
         new SyncLaneOptions().AddQueue("stores", queue => queue.Snapshot<ProductHandler>("products")).Queue("stores");
 
-    [Theory]
-    [InlineData(1, 1)]
-    [InlineData(2, 2)]
-    [InlineData(3, 4)]
-    [InlineData(4, 8)]
-    public void The_delay_doubles_with_every_attempt(int attempt, int minutes)
-    {
-        var outcome = FailurePolicy.Decide(Queue, attempt, new TimeoutException("slow"), Now);
+    // Job 0 has no spread, so its delays are the plain ones.
+    private const long Unspread = 0;
 
-        Assert.Equal(new FailureOutcome(JobStatus.Failed, Now.AddMinutes(minutes)), outcome);
+    [Theory]
+    [InlineData(1, 15)]
+    [InlineData(2, 30)]
+    [InlineData(3, 60)]
+    [InlineData(4, 120)]
+    [InlineData(5, 240)]
+    [InlineData(6, 480)]
+    public void The_delay_starts_at_fifteen_seconds_and_doubles_with_every_attempt(int attempt, int seconds)
+    {
+        var outcome = FailurePolicy.Decide(Queue, attempt, new TimeoutException("slow"), Now, Unspread);
+
+        Assert.Equal(new FailureOutcome(JobStatus.Failed, Now.AddSeconds(seconds)), outcome);
+    }
+
+    [Fact]
+    public void A_job_rides_out_a_quarter_of_an_hour_of_failures_before_it_is_deferred()
+    {
+        var waited = Enumerable.Range(1, Queue.MaxAttempts - 1)
+            .Aggregate(TimeSpan.Zero, (sum, attempt) => sum + FailurePolicy.Delay(Queue, attempt, new TimeoutException("slow"), Unspread));
+
+        Assert.True(waited >= TimeSpan.FromMinutes(15), $"A job is deferred after {waited.TotalMinutes:F1} minutes of failures.");
+    }
+
+    [Fact]
+    public void Jobs_that_failed_together_wait_up_to_a_fifth_longer_each_and_always_the_same()
+    {
+        var waits = Enumerable.Range(1, 1000)
+            .Select(id => FailurePolicy.Delay(Queue, 1, new TimeoutException("slow"), id))
+            .ToList();
+
+        Assert.All(waits, wait => Assert.InRange(wait, TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(18)));
+        Assert.True(waits.Distinct().Count() > 900, "The waits of 1,000 jobs should hardly ever coincide.");
+        Assert.InRange(waits.Average(wait => wait.TotalSeconds), 16, 17);
+        Assert.Equal(waits[41], FailurePolicy.Delay(Queue, 1, new TimeoutException("slow"), 42));
     }
 
     [Fact]
@@ -31,8 +58,8 @@ public class FailurePolicyTests
     [Fact]
     public void A_throttled_job_waits_longer_than_a_failed_one()
     {
-        var throttled = FailurePolicy.Decide(Queue, 1, new JobThrottledException("429"), Now);
-        var again = FailurePolicy.Decide(Queue, 3, new JobThrottledException("429"), Now);
+        var throttled = FailurePolicy.Decide(Queue, 1, new JobThrottledException("429"), Now, Unspread);
+        var again = FailurePolicy.Decide(Queue, 3, new JobThrottledException("429"), Now, Unspread);
 
         Assert.Equal(Now.AddMinutes(5), throttled.NextRunAt);
         Assert.Equal(Now.AddMinutes(20), again.NextRunAt);
@@ -43,7 +70,7 @@ public class FailurePolicyTests
     {
         var wrapped = new InvalidOperationException("page failed", new JobThrottledException("429", TimeSpan.FromSeconds(90)));
 
-        Assert.Equal(Now.AddSeconds(90), FailurePolicy.Decide(Queue, 2, wrapped, Now).NextRunAt);
+        Assert.Equal(Now.AddSeconds(90), FailurePolicy.Decide(Queue, 2, wrapped, Now, Unspread).NextRunAt);
     }
 
     [Fact]
@@ -51,9 +78,9 @@ public class FailurePolicyTests
     {
         var failure = new TimeoutException("slow");
 
-        Assert.Equal(JobStatus.Failed, FailurePolicy.Decide(Queue, 4, failure, Now).Status);
-        Assert.Equal(new FailureOutcome(JobStatus.Deferred, Now), FailurePolicy.Decide(Queue, 5, failure, Now));
-        Assert.Equal(new FailureOutcome(JobStatus.Abandoned, Now), FailurePolicy.Decide(Queue, 6, failure, Now));
+        Assert.Equal(JobStatus.Failed, FailurePolicy.Decide(Queue, 6, failure, Now, Unspread).Status);
+        Assert.Equal(new FailureOutcome(JobStatus.Deferred, Now), FailurePolicy.Decide(Queue, 7, failure, Now, Unspread));
+        Assert.Equal(new FailureOutcome(JobStatus.Abandoned, Now), FailurePolicy.Decide(Queue, 8, failure, Now, Unspread));
     }
 
     [Fact]
@@ -61,7 +88,7 @@ public class FailurePolicyTests
     {
         var revoked = new InvalidOperationException("page failed", new JobAbandonedException("Access was revoked."));
 
-        Assert.Equal(new FailureOutcome(JobStatus.Abandoned, Now), FailurePolicy.Decide(Queue, 1, revoked, Now));
+        Assert.Equal(new FailureOutcome(JobStatus.Abandoned, Now), FailurePolicy.Decide(Queue, 1, revoked, Now, Unspread));
     }
 
     [Fact]

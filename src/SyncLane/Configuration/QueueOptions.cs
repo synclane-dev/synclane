@@ -26,9 +26,11 @@ public sealed class QueueOptions
 
     /// <summary>
     /// Attempts in a row without saving a page before a job is deferred. A deferred job gets one more. A saved page starts
-    /// the count again, so failures spread over a long job never add up to this.
+    /// the count again, so failures spread over a long job never add up to this. Default 7: with the default delays the six
+    /// waits add up to about 16 minutes, so a job rides out an outage of the API or the network that long before it is
+    /// deferred. Raise it, or <see cref="RetryBaseDelay"/>, where outages last longer and a deferred job costs more.
     /// </summary>
-    public int MaxAttempts { get; set; } = 5;
+    public int MaxAttempts { get; set; } = 7;
 
     /// <summary>
     /// How long a worker may stay silent before another worker takes its job over: how long a job, and its lane, wait
@@ -38,8 +40,12 @@ public sealed class QueueOptions
     /// </summary>
     public TimeSpan LeaseDuration { get; set; } = TimeSpan.FromMinutes(1);
 
-    /// <summary>Delay after the first failure. It doubles with every further attempt.</summary>
-    public TimeSpan RetryBaseDelay { get; set; } = TimeSpan.FromMinutes(1);
+    /// <summary>
+    /// Delay after the first failure. It doubles with every further attempt, and each job adds up to a fifth so that jobs
+    /// that failed together do not try again in the same second. Default 15 seconds: most failures are a network error or
+    /// an API that is down for a minute or two, and an owner's data should flow again soon after it is back.
+    /// </summary>
+    public TimeSpan RetryBaseDelay { get; set; } = TimeSpan.FromSeconds(15);
 
     /// <summary>Upper bound of the delay after a failure.</summary>
     public TimeSpan RetryMaxDelay { get; set; } = TimeSpan.FromHours(1);

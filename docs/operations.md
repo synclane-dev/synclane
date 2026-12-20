@@ -76,7 +76,7 @@ WHERE refilled_at > now()
 ORDER BY refilled_at DESC;
 ```
 
-What each bucket has learned. `rate` is the current rate in requests a second, never above the ceiling; `rate_max` is the rate that last caused a `429`, empty once ten minutes have passed without another; `reported_rate` is the limit the API last reported, which is the ceiling in place of the declared limit when it is there. A rate far below the ceiling means the API, or another app on the account, allows less than it says:
+What each bucket has learned. `rate` is the current rate in requests a second, never above the ceiling; `rate_max` is the rate that last caused a `429`, set to the ceiling once the rate has run 10% above it without another, and empty once ten minutes have passed without another; `reported_rate` is the limit the API last reported, which is the ceiling in place of the declared limit when it is there. A rate far below the ceiling means the API, or another app on the account, allows less than it says:
 
 ```sql
 SELECT budget, key, round(rate::numeric, 3) AS rate, round(rate_max::numeric, 3) AS rate_max,

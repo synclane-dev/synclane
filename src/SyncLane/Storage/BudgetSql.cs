@@ -9,10 +9,11 @@ namespace SyncLane.Storage;
 /// second). The ceiling is the limit the API last reported in a header, or else the declared one, and never more than a
 /// temporary limit an operator set. It drops to 0.7 times itself on a fresh throttle (not below 1% of the limit), and rises with every
 /// token taken while the bucket is the bottleneck. The rise is 2% per token below 90% of the rate that last caused a
-/// throttle, 0.03% from there up to it, and 0.1% above it. While a throttle is remembered the bucket holds one second at
-/// its rate; ten minutes without another, the throttle is forgotten and the bucket goes back to its declared size and to
-/// at least its starting rate. The numbers come from a simulation against servers with hidden limits, and
-/// LearningGateTests guards them; change them only with a new measurement.
+/// throttle, 0.03% from there up to it, and 0.1% above it. A rate 10% above the one last refused, a minute or more after
+/// the refusal, has outgrown it: the limit rose, so the rate climbs at 2% a token towards the ceiling again. While a
+/// throttle is remembered the bucket holds one second at its rate; ten minutes without another, the throttle is forgotten
+/// and the bucket goes back to its declared size and to at least its starting rate. The numbers come from a simulation
+/// against servers with hidden limits, and LearningGateTests guards them; change them only with a new measurement.
 /// </remarks>
 internal sealed class BudgetSql
 {
@@ -25,6 +26,17 @@ internal sealed class BudgetSql
     /// for a while is usually raised again, and a bucket that waits for demand to outgrow its rate may never see it.
     /// </summary>
     private const string Forgotten = "COALESCE(rate_max IS NOT NULL AND throttled_at < @now - interval '10 minutes', false)";
+
+    /// <summary>
+    /// A throttle the rate has outgrown: a minute or more after it, the rate is 10% above where the API last refused it,
+    /// and the API no longer does. A limit that stayed lower refuses before the rate gets there, as the rate refused is at
+    /// or above the limit; one that rose lets it through. Reaching the rate refused is not proof enough: an API whose
+    /// window or bucket was nearly spent when it refused lets that rate through for a while, and taking it for a raised
+    /// limit doubled the refusals of LearningGateTests' window. The bucket then aims at its ceiling instead of the rate
+    /// refused, and keeps its size of one second until the throttle is forgotten, so a limit that is still lower meets a
+    /// few requests too many, not a burst.
+    /// </summary>
+    private const string Outgrown = "COALESCE(rate_max IS NOT NULL AND throttled_at < @now - interval '1 minute' AND rate >= 1.1 * rate_max, false)";
 
     /// <summary>
     /// The bucket's current rate. A row written before rates were learned has none and starts afresh, and a forgotten
@@ -102,8 +114,9 @@ internal sealed class BudgetSql
             WITH current AS (
                 SELECT budget, key, generation, taken,
                        {CurrentRate} AS rate,
-                       CASE WHEN {Forgotten} THEN @ceiling ELSE LEAST(@ceiling, COALESCE(rate_max, @ceiling)) END AS rate_max,
+                       CASE WHEN {Forgotten} OR {Outgrown} THEN @ceiling ELSE LEAST(@ceiling, COALESCE(rate_max, @ceiling)) END AS rate_max,
                        {Forgotten} AS forgotten,
+                       {Outgrown} AS outgrown,
                        {Refilled} AS tokens,
                        GREATEST(refilled_at, @now) AS refilled_at,
                        refilled_at <= @now AS flowing
@@ -125,7 +138,7 @@ internal sealed class BudgetSql
                                                                WHEN d.rate < d.rate_max THEN 1.0003
                                                                ELSE 1.001 END)
                             ELSE d.rate END,
-                rate_max = CASE WHEN d.forgotten THEN NULL ELSE b.rate_max END,
+                rate_max = CASE WHEN d.forgotten THEN NULL WHEN d.outgrown THEN @ceiling ELSE b.rate_max END,
                 refilled_at = d.refilled_at,
                 updated_at = @now
             FROM decided AS d
