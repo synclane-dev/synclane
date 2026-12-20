@@ -34,6 +34,7 @@ You declare each job type as one of two kinds.
 
 - `initial` jobs that cover the range from the horizon to today in slices, newest first.
 - If `every` is set: one `recurring` job per period whose window starts where coverage ends (minus `overlap`) and ends at the time of planning. When the API pages by number or offset, set `overlap` to at least `every`: records that change while a window is read move the ones after them, and only a second read finds the one skipped. A recipe that does so with less logs a warning at start-up. With such an overlap, a window planned late is read twice as well: a slow page, a rate budget's pause or a restart makes the next window longer than the overlap, so the window after it reaches back to where that one's new part began. Once: the window that reads it again is new for only a period.
+- A recurring window longer than a slice (and the overlap) is cut into parts at multiples of `slice` since 1970, newest first: the first window of a new owner, which starts at midnight, or the one after an outage. A slice is the most one job should read, so a window that grew past it would otherwise run into the page limit, be given up, and hand the same window to the next one.
 
 ```
 today    = midnight UTC of the current day
@@ -47,12 +48,17 @@ if no recurring job of this type is outstanding and none was created in the curr
     from  = the newest window_end among all the owner's jobs of this type
     start = from - Overlap, or the oldest start of abandoned recurring jobs if that is earlier
     if Overlap >= every: start = the newest window_end before from, if that is earlier
-    insert recurring job (start, now), deleting those abandoned recurring jobs
+    if now - start <= max(Slice, every) + Overlap:
+        insert recurring job (start, now), deleting those abandoned recurring jobs
+    else:
+        cut (start, now) at multiples of max(Slice, every), newest first
+        insert the newest part as the recurring job, deleting those abandoned recurring jobs
+        insert each older part as a recurring job of its own
 ```
 
 `covered`, `from`, the window end before it and the creation times come from the summary; whether a job is outstanding or abandoned comes from the open rows, which clean-up never deletes.
 
-The inserts go through `INSERT ... ON CONFLICT DO NOTHING` on the unique index `(queue, owner, type, dedup_key)`. The key is `initial` for a snapshot, `initial:<window start>` for a slice of history and `recurring:<period start>` for a recurring job. So even if two instances compute the same plan at the same moment, each job is created once.
+The inserts go through `INSERT ... ON CONFLICT DO NOTHING` on the unique index `(queue, owner, type, dedup_key)`. The key is `initial` for a snapshot, `initial:<window start>` for a slice of history and `recurring:<period start>` for a recurring job, with `/<part start>` added for the older parts of one that was cut. So even if two instances compute the same plan at the same moment, each job is created once.
 
 ## What that gives you
 
@@ -70,7 +76,7 @@ These are the numbers from `PlanningTests`, which runs the planner against Postg
 
 And for what is new:
 
-- After an outage of any length, the next recurring job has **one** window that covers everything since coverage ended. Nothing has to be "caught up" by hand.
+- After an outage of any length, the next recurring round covers everything since coverage ended: one window, or slices of it newest first when it is longer than a slice. Nothing has to be "caught up" by hand.
 - While a recurring job is still pending or running, no second one is stacked behind it. The window of the next one simply starts where this one ends.
 - A new job type added to a queue is planned for every owner that is already connected, on the next round.
 

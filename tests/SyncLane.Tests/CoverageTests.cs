@@ -60,6 +60,37 @@ public class CoverageTests : PostgresTest
     }
 
     [PostgresFact]
+    public async Task A_first_window_longer_than_a_slice_is_planned_in_slices_and_the_next_window_continues_from_its_end()
+    {
+        var queue = Orders(slice: TimeSpan.FromHours(2));
+
+        await PlanAtAsync(queue, 9, 0);
+        var parts = await RecurringAsync();
+        await CompleteEverythingAsync();
+        await PlanAtAsync(queue, 9, 20);
+
+        Assert.Equal(6, parts.Count);
+        Assert.Equal((Today.AddMinutes(-5), Today.AddHours(9)), (parts.Min(job => job.WindowStart), parts.Max(job => job.WindowEnd)));
+        var next = Assert.Single(await JobsAsync(JobStatus.Pending));
+        Assert.Equal((Today.AddHours(8).AddMinutes(55), Today.AddHours(9).AddMinutes(20)), (next.WindowStart, next.WindowEnd));
+    }
+
+    [PostgresFact]
+    public async Task A_part_of_a_long_window_that_was_given_up_is_read_again_in_slices_and_not_kept_twice()
+    {
+        var queue = Orders(slice: TimeSpan.FromHours(2));
+        await PlanAtAsync(queue, 9, 0);
+        await CompleteEverythingAsync();
+        await ExecuteAsync($"UPDATE {Schema}.jobs SET status = 'abandoned', error = 'SL5118' WHERE mode = 'recurring' AND window_start = '{Today.AddHours(2):O}'");
+
+        await PlanAtAsync(queue, 9, 20);
+
+        var pending = await JobsAsync(JobStatus.Pending);
+        Assert.Equal([Today.AddHours(8), Today.AddHours(6), Today.AddHours(4), Today.AddHours(2)], pending.Select(job => job.WindowStart!.Value).OrderDescending());
+        Assert.Empty(await JobsAsync(JobStatus.Abandoned));
+    }
+
+    [PostgresFact]
     public async Task A_snapshot_refresh_that_was_given_up_is_replaced_by_the_next_one()
     {
         var queue = Options(options => options.Snapshot<ProductHandler>("products", every: TimeSpan.FromHours(1)));
@@ -130,8 +161,8 @@ public class CoverageTests : PostgresTest
         return new QueuePlanner(Store, _clock).PlanAsync(queue, [Owner], CancellationToken.None);
     }
 
-    private static QueueOptions Orders() =>
-        Options(options => options.Windowed<OrderHandler>("orders", TimeSpan.FromDays(60), Slice, Every, Overlap));
+    private static QueueOptions Orders(TimeSpan? slice = null) =>
+        Options(options => options.Windowed<OrderHandler>("orders", TimeSpan.FromDays(60), slice ?? Slice, Every, Overlap));
 
     private static QueueOptions Options(Action<QueueOptions> configure) =>
         new SyncLaneOptions().AddQueue(Queue, configure).Queue(Queue);

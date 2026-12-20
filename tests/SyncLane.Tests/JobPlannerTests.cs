@@ -90,6 +90,64 @@ public class JobPlannerTests
     }
 
     [Fact]
+    public void A_first_window_longer_than_a_slice_is_cut_into_slices_newest_first()
+    {
+        var queue = Queue(options => options.Windowed<OrderHandler>(
+            "orders", TimeSpan.FromDays(2), TimeSpan.FromHours(4), every: TimeSpan.FromMinutes(15), overlap: TimeSpan.FromMinutes(5)));
+
+        var recurring = JobPlanner.Plan(queue, Owner, _ => TypeCoverage.None, Now).Where(job => job.Mode == JobMode.Recurring).ToList();
+
+        Assert.Equal(
+            [
+                (Today.AddHours(12), Slots.WholeSeconds(Now), "recurring:2026-08-10T14:15:00Z"),
+                (Today.AddHours(8), Today.AddHours(12), "recurring:2026-08-10T14:15:00Z/2026-08-10T08:00:00Z"),
+                (Today.AddHours(4), Today.AddHours(8), "recurring:2026-08-10T14:15:00Z/2026-08-10T04:00:00Z"),
+                (Today, Today.AddHours(4), "recurring:2026-08-10T14:15:00Z/2026-08-10T00:00:00Z"),
+                (Today.AddMinutes(-5), Today, "recurring:2026-08-10T14:15:00Z/2026-08-09T23:55:00Z")
+            ],
+            recurring.Select(job => (job.WindowStart!.Value, job.WindowEnd!.Value, job.DedupKey!)));
+    }
+
+    [Fact]
+    public void A_window_that_was_given_up_is_read_again_in_slices_and_only_the_newest_part_replaces_it()
+    {
+        var queue = Queue(options => options.Windowed<OrderHandler>(
+            "orders", TimeSpan.FromDays(2), TimeSpan.FromHours(4), every: TimeSpan.FromMinutes(15)));
+        var given = Covered(to: Now.AddMinutes(-20), lastRecurringAt: Now.AddMinutes(-20)) with { AbandonedFrom = Today.AddHours(3), Abandoned = [7] };
+
+        var parts = JobPlanner.Plan(queue, Owner, _ => given, Now);
+
+        Assert.Equal([Today.AddHours(12), Today.AddHours(8), Today.AddHours(4), Today.AddHours(3)], parts.Select(job => job.WindowStart!.Value));
+        Assert.Equal([7L], parts[0].Replaces);
+        Assert.All(parts.Skip(1), part => Assert.Null(part.Replaces));
+        Assert.All(parts, part => Assert.Equal(JobMode.Recurring, part.Mode));
+    }
+
+    [Fact]
+    public void Two_plans_in_the_same_period_cut_a_long_window_in_the_same_places()
+    {
+        var queue = Queue(options => options.Windowed<OrderHandler>(
+            "orders", TimeSpan.FromDays(2), TimeSpan.FromHours(4), every: TimeSpan.FromMinutes(15)));
+
+        var early = JobPlanner.Plan(queue, Owner, _ => TypeCoverage.None, Today.AddHours(14).AddMinutes(16));
+        var late = JobPlanner.Plan(queue, Owner, _ => TypeCoverage.None, Today.AddHours(14).AddMinutes(29));
+
+        Assert.Equal(early.Select(job => (job.DedupKey, job.WindowStart)), late.Select(job => (job.DedupKey, job.WindowStart)));
+    }
+
+    [Fact]
+    public void A_window_no_longer_than_a_slice_and_its_overlap_is_not_cut()
+    {
+        var queue = Queue(options => options.Windowed<OrderHandler>(
+            "orders", TimeSpan.FromDays(2), TimeSpan.FromHours(4), every: TimeSpan.FromMinutes(15), overlap: TimeSpan.FromMinutes(5)));
+        var seen = Covered(to: Now.AddHours(-4), lastRecurringAt: Now.AddHours(-4));
+
+        var recurring = Assert.Single(JobPlanner.Plan(queue, Owner, _ => seen, Now));
+
+        Assert.Equal(Now.AddHours(-4).AddMinutes(-5), recurring.WindowStart);
+    }
+
+    [Fact]
     public void A_window_planned_late_is_read_again_by_the_next_one_when_the_overlap_asks_for_two_reads()
     {
         var queue = Queue(options => options.Windowed<OrderHandler>(
