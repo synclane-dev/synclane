@@ -200,7 +200,7 @@ An abandoned job waits for you: fix the cause, then `RequeueAsync`. It continues
 | `Timeout` | 100 seconds | How long one request may take, to the last byte of the answer: a page, or a token from a token endpoint. |
 | `MaxResponseBytes` | 16 MiB | The largest answer read. |
 | `MaxRetryAfter` | 1 hour | The longest wait taken from a `Retry-After` header. |
-| `MaxPagesPerJob` | 1,000 | The most pages one job reads with `page` or `offset` paging. |
+| `MaxPagesPerJob` | 1,000 | The most pages a job's window may hold with `page` or `offset` paging. |
 | `UserAgent` | `SyncLane.Http/<version>` | Sent when a recipe sets no `User-Agent`. |
 
 The requests go through the named `HttpClient` `HttpSource.ClientName`. Add handlers to it with `services.AddHttpClient(HttpSource.ClientName)`, for a proxy for example. Do not add retry handlers: the engine already retries the job from its cursor.
@@ -334,12 +334,19 @@ Each scenario the sink fails is in the result with code `SL5131`, naming what it
 
 Add `pagination` when one request does not return everything. The job's cursor holds where paging stands, so a job that stops continues from the page it reached, not from the first.
 
-With `page` and `offset`, a job whose attempt failed after it saved a page starts again from the first page, once. A page number points at a place in a list, not at a record, and while the job waited to try again, records that changed moved to the end of the list and the ones after them moved up: going on from page 5 would skip them for good. Pages read twice are written twice, which the sinks allow for. If the job fails again, it goes on from where it stopped, so a page that always fails still uses up its attempts. A job handed back without failing, by a pause, a postponement or a stopping worker, goes on from its page, and so do the other paging types, whose cursor points at a record.
+With `page` and `offset`, a window that is read only once is read from its last page to its first. A page number points at a place in a list, not at a record. When a record of a window that has ended changes, it leaves the window and the ones after it move up a place. Read forwards, one of them moves onto a page already read and is skipped, and no later window reads it. Read backwards, it moves onto a page still to come, and at worst is read twice.
+
+- **When:** history (`initial` jobs of a windowed type), and the older parts of a recurring window that was longer than a slice, such as the day so far of an account connected in the afternoon; `Job.WindowReadOnce` says which. The recipe must use `{{window.end}}`. Other jobs are read from the first page; for recurring ones an `overlap` of at least `every` [reads each record twice](planning.md).
+- **How:** the job asks for pages 1, 2, 4, 8 and so on until one is not full, halves its way to the last full one, and reads back to page 1. That costs up to about twice log₂ of the pages: some 17 requests more for a slice of 365 pages. A slice of one page still takes one request, and one of a few pages can take twice as many as it has.
+- **An API that refuses a page past the last one** with 400, 404, 416 or 422, or answers without the list, works: the refusal narrows the search. If the page right after a full one is refused, the job is abandoned (`SL5110`), as it is when reading forwards: the API may have a depth limit with more records behind it. Cut smaller slices then.
+- **Set `"order": "forward"`** when the API answers a page past the last one with a server error, or when a record can enter a window that has ended, as in a list filtered by creation date and status.
+
+When a job reads forwards and an attempt fails after it saved a page, it starts again from the first page, once. While it waited to try again, records that changed left their places and the ones after them moved up: going on from page 5 would skip them for good. Pages read twice are written twice, which the sinks allow for. If the job fails again, it goes on from where it stopped, so a page that always fails still uses up its attempts. A job handed back without failing, by a pause, a postponement or a stopping worker, goes on from its page, and so do a job that reads backwards and the other paging types, whose cursor points at a record.
 
 | Type | For APIs that | Fields | Last page |
 | --- | --- | --- | --- |
-| `page` | take a page number: `?page=3` | `param` (required), `start` (default 1), `size`, `sizeParam` | With `size`: the first page shorter than it. Without: the first empty page. |
-| `offset` | take a record offset: `?offset=200` | `param` (required), `size` (required), `start` (default 0), `sizeParam` | The first page shorter than `size`. |
+| `page` | take a page number: `?page=3` | `param` (required), `start` (default 1), `size`, `sizeParam`, `order` (default `backward`) | With `size`: the first page shorter than it. Without: the first empty page. |
+| `offset` | take a record offset: `?offset=200` | `param` (required), `size` (required), `start` (default 0), `sizeParam`, `order` (default `backward`) | The first page shorter than `size`. |
 | `cursor` | return a token to send back: `?cursor=abc` | `param` (required); `from` (a path in the answer) or `fromLastRecord` (a property of the last record); `hasMore`, `size`, `sizeParam` | No token, or `hasMore` is `false`. |
 | `nextUrl` | return the next page's full URL in the body | `from` (required) | No URL. |
 | `linkHeader` | return it in a `Link` header with `rel="next"` | none | No `next` link. |
@@ -360,7 +367,7 @@ A field that does not apply to the type is an error (`SL5017`), as is a paging p
 Paging is guarded against the usual ways it goes wrong:
 
 - **A host the recipe does not name.** A next URL, from the body, the `Link` header or a cursor someone edited in the table, must have the recipe's scheme, host and port. Otherwise it is not called and the job is abandoned (`SL5114`). Relative URLs are read against the request that returned them.
-- **A loop.** An answer that points to the page just read stops the job (`SL5117`). With `page` and `offset`, a job stops after `MaxPagesPerJob` pages (default 1,000; `SL5118`), which catches an API that ignores the page parameter.
+- **A loop.** An answer that points to the page just read stops the job (`SL5117`). With `page` and `offset`, a job stops when it needs a page past number `MaxPagesPerJob` (default 1,000; `SL5118`), which catches an API that ignores the page parameter.
 - **A change of recipe halfway.** A cursor the pagination cannot read abandons the job instead of guessing (`SL5115`).
 
 The next cursor is worked out before the sink runs, so a page whose next step cannot be followed is not written.

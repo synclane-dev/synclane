@@ -181,6 +181,15 @@ public sealed record HttpRecipePagination
 
     /// <summary>For <see cref="PaginationType.Cursor"/>: a boolean in the answer that is <c>false</c> on the last page, such as <c>$.has_more</c>.</summary>
     public string? HasMore { get; init; }
+
+    /// <summary>
+    /// For <see cref="PaginationType.Page"/> and <see cref="PaginationType.Offset"/>: the direction in which a window that
+    /// is read once is paged: history, and the older parts of a long recurring window (<see cref="Job.WindowReadOnce"/>).
+    /// Defaults to <see cref="PageOrder.Backward"/>, which cannot skip a record when others change meanwhile. Set
+    /// <see cref="PageOrder.Forward"/> when the API answers a page past the last one with a server error, or when a
+    /// record can enter a window that has ended, as in a list filtered by creation date and status.
+    /// </summary>
+    public PageOrder? Order { get; init; }
 }
 
 /// <summary>
@@ -429,6 +438,19 @@ public enum PaginationType
     /// <summary>The URL of the next page in the <c>Link</c> header, with <c>rel="next"</c>.</summary>
     [JsonStringEnumMemberName("linkHeader")]
     LinkHeader
+}
+
+/// <summary>The direction in which the numbered pages of a window that is read once are read.</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<PageOrder>))]
+public enum PageOrder
+{
+    /// <summary>The last page is found first, and the pages are read from there to the first.</summary>
+    [JsonStringEnumMemberName("backward")]
+    Backward,
+
+    /// <summary>From the first page to the last.</summary>
+    [JsonStringEnumMemberName("forward")]
+    Forward
 }
 
 /// <summary>How a moment of the window is written. Every format is in UTC.</summary>

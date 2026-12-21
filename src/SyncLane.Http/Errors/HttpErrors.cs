@@ -203,7 +203,7 @@ internal static class HttpErrors
 
     public static SyncError TooManyPages(string recipe, int limit) => new(
         HttpErrorCodes.TooManyPages, SyncErrorKind.Configuration,
-        $"Recipe '{recipe}': the job reached {limit:N0} pages. Either the API ignores the page parameter and returns the " +
+        $"Recipe '{recipe}': the job needs more than {limit:N0} pages. Either the API ignores the page parameter and returns the " +
         "same page again, or a window holds more than expected: check the parameter, cut smaller slices, or raise " +
         "MaxPagesPerJob in AddSyncLaneHttp.");
 

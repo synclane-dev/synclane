@@ -70,6 +70,7 @@ public class CoverageTests : PostgresTest
         await PlanAtAsync(queue, 9, 20);
 
         Assert.Equal(6, parts.Count);
+        Assert.Equal(parts.OrderByDescending(job => job.WindowEnd).Skip(1).Select(job => job.Id), parts.Where(job => job.WindowReadOnce).OrderByDescending(job => job.WindowEnd).Select(job => job.Id));
         Assert.Equal((Today.AddMinutes(-5), Today.AddHours(9)), (parts.Min(job => job.WindowStart), parts.Max(job => job.WindowEnd)));
         var next = Assert.Single(await JobsAsync(JobStatus.Pending));
         Assert.Equal((Today.AddHours(8).AddMinutes(55), Today.AddHours(9).AddMinutes(20)), (next.WindowStart, next.WindowEnd));

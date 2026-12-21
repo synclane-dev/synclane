@@ -137,6 +137,17 @@
         "hasMore": {
           "description": "For Cursor: a boolean in the answer that is \u0060false\u0060 on the last page, such as \u0060$.has_more\u0060.",
           "type": "string"
+        },
+        "order": {
+          "description": "For Page and Offset: the direction in which a window that is read once is paged: history, and the older parts of a long recurring window (WindowReadOnce). Defaults to Backward, which cannot skip a record when others change meanwhile. Set Forward when the API answers a page past the last one with a server error, or when a record can enter a window that has ended, as in a list filtered by creation date and status.",
+          "enum": [
+            "backward",
+            "forward"
+          ],
+          "enumDescriptions": [
+            "The last page is found first, and the pages are read from there to the first.",
+            "From the first page to the last."
+          ]
         }
       },
       "required": [

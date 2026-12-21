@@ -26,6 +26,12 @@ internal sealed partial class CompiledRecipe
         "Authorization", "Proxy-Authorization"
     };
 
+    /// <summary>Reads a window from its last page to its first; <c>null</c> when the recipe does not page by number.</summary>
+    private readonly BackwardPagination? _backward;
+
+    /// <summary>Whether a window that is read once starts that way: only a list the API ends at the window's end loses records and never gains one.</summary>
+    private readonly bool _readsBackward;
+
     private CompiledRecipe(
         HttpRecipe recipe,
         HttpMethod method,
@@ -35,6 +41,7 @@ internal sealed partial class CompiledRecipe
         IReadOnlyDictionary<string, Template> bodyStrings,
         RecordPath records,
         bool usesWindow,
+        bool endsWindow,
         IReadOnlyList<string> ownerValues,
         Origin origin,
         IPaginator paginator,
@@ -52,6 +59,8 @@ internal sealed partial class CompiledRecipe
         Records = records;
         UsesWindow = usesWindow;
         Paginator = paginator;
+        _backward = paginator is NumberedPagination pages ? new BackwardPagination(recipe.Name, pages) : null;
+        _readsBackward = endsWindow && recipe.Pagination?.Order is not PageOrder.Forward;
         Auth = auth;
         Rate = rate;
     }
@@ -84,6 +93,16 @@ internal sealed partial class CompiledRecipe
     public Origin Origin { get; }
 
     public IPaginator Paginator { get; }
+
+    /// <summary>
+    /// The paging for the job's next page. A job that has begun keeps the direction it began in, which its cursor shows,
+    /// so a changed recipe or a new version of the package never turns one round halfway.
+    /// </summary>
+    public IPaginator PaginatorFor(Job job) =>
+        _backward is not null
+        && (job.Cursor is null ? _readsBackward && job.WindowReadOnce : BackwardPagination.Wrote(job.Cursor))
+            ? _backward
+            : Paginator;
 
     /// <summary>How requests are authenticated, or <c>null</c> for an open API.</summary>
     public RecipeAuth? Auth { get; }
@@ -180,9 +199,10 @@ internal sealed partial class CompiledRecipe
             return SyncResult<CompiledRecipe>.Failure(errors);
 
         var usesWindow = placeholders.Any(found => Placeholders.IsWindow(found.Placeholder));
+        var endsWindow = placeholders.Any(found => found.Placeholder == Placeholders.WindowEnd);
         var ownerValues = placeholders.Select(found => Placeholders.OwnerValue(found.Placeholder)).OfType<string>().Distinct(StringComparer.Ordinal).ToList();
         return SyncResult<CompiledRecipe>.Success(
-            new CompiledRecipe(recipe, method!, url!, query, headers, bodyStrings, records!, usesWindow, ownerValues, origin!, paginator!, auth, rate));
+            new CompiledRecipe(recipe, method!, url!, query, headers, bodyStrings, records!, usesWindow, endsWindow, ownerValues, origin!, paginator!, auth, rate));
     }
 
     private static HttpMethod? ParseMethod(string? method) => method?.ToUpperInvariant() switch

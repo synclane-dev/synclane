@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 
 namespace SyncLane.Http;
 
@@ -14,6 +15,8 @@ namespace SyncLane.Http;
 /// the first page, once: the cursor it pages on then carries <see cref="Restarted"/>, and a second failure goes on from
 /// where it stopped, so that a page that always fails still uses up the job's attempts instead of being reached again
 /// and again.
+/// <para>A window that is read once would lose even the few records that move during one run: see
+/// <see cref="BackwardPagination"/>, which reads the same pages in the other direction.</para>
 /// </remarks>
 internal sealed class NumberedPagination(
     string recipe, bool isOffset, string param, long start, int? size, string? sizeParam) : IPaginator
@@ -21,34 +24,46 @@ internal sealed class NumberedPagination(
     /// <summary>Marks the cursors of a job that already started again once.</summary>
     private const char Restarted = 'r';
 
+    /// <summary>What the cursor holds, as messages name it.</summary>
+    public string Kind => isOffset ? "offset" : "page";
+
     public string? Resume(string? cursor, bool failedBefore) =>
         failedBefore && cursor is not null && !cursor.EndsWith(Restarted) ? Restarted.ToString() : cursor;
 
     public SyncResult<PageRequest> Request(string? cursor, int maxPages)
     {
         if (!TryRead(cursor, out var current, out _))
-            return SyncResult<PageRequest>.Failure(HttpErrors.CursorUnreadable(recipe, isOffset ? "offset" : "page"));
+            return SyncResult<PageRequest>.Failure(HttpErrors.CursorUnreadable(recipe, Kind));
 
         var pagesRead = isOffset ? (current - start) / size!.Value : current - start;
         if (pagesRead >= maxPages)
             return SyncResult<PageRequest>.Failure(HttpErrors.TooManyPages(recipe, maxPages));
 
-        List<KeyValuePair<string, string>> query = [new(param, current.ToString(CultureInfo.InvariantCulture))];
-        if (sizeParam is not null)
-            query.Add(new(sizeParam, size!.Value.ToString(CultureInfo.InvariantCulture)));
-
-        return SyncResult<PageRequest>.Success(new PageRequest(query, null));
+        return SyncResult<PageRequest>.Success(At(current));
     }
+
+    /// <summary>The request for a page by its place, the first being 1 whatever the API starts counting from.</summary>
+    public PageRequest Page(long place) => At(start + (place - 1) * (isOffset ? size!.Value : 1));
+
+    /// <summary>Whether another page may follow one with these records.</summary>
+    public bool IsFull(JsonElement records) => records.GetArrayLength() is var count && size is { } full ? count >= full : count > 0;
 
     public SyncResult<string?> Next(string? cursor, PageAnswer answer)
     {
-        var count = answer.Records.GetArrayLength();
-        var isLast = size is { } full ? count < full : count == 0;
-        if (isLast || !TryRead(cursor, out var current, out var restarted))
+        if (!IsFull(answer.Records) || !TryRead(cursor, out var current, out var restarted))
             return SyncResult<string?>.Success(null);
 
-        var next = (isOffset ? current + count : current + 1).ToString(CultureInfo.InvariantCulture);
+        var next = (isOffset ? current + answer.Records.GetArrayLength() : current + 1).ToString(CultureInfo.InvariantCulture);
         return SyncResult<string?>.Success(restarted ? next + Restarted : next);
+    }
+
+    private PageRequest At(long value)
+    {
+        List<KeyValuePair<string, string>> query = [new(param, value.ToString(CultureInfo.InvariantCulture))];
+        if (sizeParam is not null)
+            query.Add(new(sizeParam, size!.Value.ToString(CultureInfo.InvariantCulture)));
+
+        return new PageRequest(query, null);
     }
 
     private bool TryRead(string? cursor, out long current, out bool restarted)
