@@ -30,6 +30,7 @@ internal static class Migrations
         new(21, "jobs vacuum", JobsVacuum),
         new(22, "page times", PageTimes),
         new(23, "coverage before", CoverageBefore),
+        new(24, "fair lease order", FairLeaseOrder),
     ];
 
     public static int Latest => All[^1].Version;
@@ -555,5 +556,23 @@ internal static class Migrations
         $"""
         ALTER TABLE {schema}.{JobSql.CoverageTableName}
             ADD COLUMN IF NOT EXISTS covered_before timestamptz;
+        """;
+
+    /// <summary>
+    /// The order the lease takes jobs in since fresh recurring work goes by how long it has been due, as an index. Its key
+    /// is the lease statement's ORDER BY, column for column. <c>jobs_lease_order</c> stays: older instances walk it until
+    /// a rolling deploy is over.
+    /// </summary>
+    private static string FairLeaseOrder(string schema) =>
+        $"""
+        CREATE INDEX IF NOT EXISTS jobs_lease_fair
+            ON {schema}.{JobSql.TableName} (
+                queue,
+                (status = 'deferred'),
+                priority,
+                (CASE WHEN mode = 'recurring' AND dedup_key NOT LIKE '%/%' THEN 'infinity'::timestamptz ELSE window_start END) DESC NULLS LAST,
+                next_run_at,
+                id)
+            WHERE status <> 'completed';
         """;
 }

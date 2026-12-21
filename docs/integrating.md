@@ -42,7 +42,7 @@ How the rows translate:
 - Each row becomes a job type ([step 5](#step-5-declare-the-queue)), or stays where it is when users wait for its answer ([D2](#d2-which-process-does-what)).
 - Each rule moves into the handler by **calling the code that implements it today**, not by copying it. A business rule keeps living in one place.
 - "Since the last run" becomes the job's window: SyncLane starts each recurring window where the last one ended, and `overlap` replaces the "minus 5 minutes".
-- "Retries 3 times, then logs" becomes the failure policy: retries after 15 seconds, doubling up to two minutes, for about a quarter of an hour, then `deferred`, then `abandoned`, all visible in the monitor. When one job of the queue gets an answer again after failing, the others that failed with it run at once instead of waiting out their delay, so the data starts to flow again at most about two minutes after an outage ends. Where the API's outages last longer than a quarter of an hour, raise `MaxAttempts` on the queue.
+- "Retries 3 times, then logs" becomes the failure policy: retries after 15 seconds, doubling up to a minute, for about a quarter of an hour, then `deferred`, then `abandoned`, all visible in the monitor. When one job of the queue gets an answer again after failing, the others that failed with it run at once instead of waiting out their delay, so the data starts to flow again at most a little over a minute after an outage ends, and with many accounts within seconds. Where the API's outages last longer than a quarter of an hour, raise `MaxAttempts` on the queue.
 
 ## 2. Questions to answer first
 

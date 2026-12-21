@@ -16,10 +16,9 @@ public class FailurePolicyTests
     [InlineData(1, 15)]
     [InlineData(2, 30)]
     [InlineData(3, 60)]
-    [InlineData(4, 120)]
-    [InlineData(5, 120)]
-    [InlineData(10, 120)]
-    public void The_delay_starts_at_fifteen_seconds_and_doubles_up_to_two_minutes(int attempt, int seconds)
+    [InlineData(4, 60)]
+    [InlineData(16, 60)]
+    public void The_delay_starts_at_fifteen_seconds_and_doubles_up_to_a_minute(int attempt, int seconds)
     {
         var outcome = FailurePolicy.Decide(Queue, attempt, new TimeoutException("slow"), Now, Unspread);
 
@@ -32,7 +31,7 @@ public class FailurePolicyTests
         var waited = Enumerable.Range(1, Queue.MaxAttempts - 1)
             .Aggregate(TimeSpan.Zero, (sum, attempt) => sum + FailurePolicy.Delay(Queue, attempt, new TimeoutException("slow"), Unspread));
 
-        Assert.True(waited >= TimeSpan.FromMinutes(15), $"A job is deferred after {waited.TotalMinutes:F1} minutes of failures.");
+        Assert.True(waited >= TimeSpan.FromMinutes(14), $"A job is deferred after {waited.TotalMinutes:F1} minutes of failures.");
         Assert.True(waited <= TimeSpan.FromMinutes(17), $"A job is deferred only after {waited.TotalMinutes:F1} minutes of failures.");
     }
 
@@ -50,7 +49,18 @@ public class FailurePolicyTests
     }
 
     [Fact]
-    public void The_delay_never_exceeds_the_maximum()
+    public void Jobs_that_failed_together_still_wake_apart_once_their_delay_stopped_growing()
+    {
+        var waits = Enumerable.Range(1, 1000)
+            .Select(id => FailurePolicy.Delay(Queue, 9, new TimeoutException("slow"), id))
+            .ToList();
+
+        Assert.All(waits, wait => Assert.InRange(wait, TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(72)));
+        Assert.True(waits.Distinct().Count() > 900, "The waits of 1,000 jobs should hardly ever coincide.");
+    }
+
+    [Fact]
+    public void The_doubling_stops_at_the_maximum()
     {
         Assert.Equal(TimeSpan.FromHours(1), FailurePolicy.Backoff(12, TimeSpan.FromMinutes(1), TimeSpan.FromHours(1)));
         Assert.Equal(TimeSpan.FromHours(1), FailurePolicy.Backoff(5000, TimeSpan.FromMinutes(1), TimeSpan.FromHours(1)));
@@ -79,9 +89,9 @@ public class FailurePolicyTests
     {
         var failure = new TimeoutException("slow");
 
-        Assert.Equal(JobStatus.Failed, FailurePolicy.Decide(Queue, 10, failure, Now, Unspread).Status);
-        Assert.Equal(new FailureOutcome(JobStatus.Deferred, Now), FailurePolicy.Decide(Queue, 11, failure, Now, Unspread));
-        Assert.Equal(new FailureOutcome(JobStatus.Abandoned, Now), FailurePolicy.Decide(Queue, 12, failure, Now, Unspread));
+        Assert.Equal(JobStatus.Failed, FailurePolicy.Decide(Queue, 16, failure, Now, Unspread).Status);
+        Assert.Equal(new FailureOutcome(JobStatus.Deferred, Now), FailurePolicy.Decide(Queue, 17, failure, Now, Unspread));
+        Assert.Equal(new FailureOutcome(JobStatus.Abandoned, Now), FailurePolicy.Decide(Queue, 18, failure, Now, Unspread));
     }
 
     [Fact]

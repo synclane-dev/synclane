@@ -81,7 +81,7 @@ internal sealed class JobStore(NpgsqlDataSource dataSource, JobSql sql) : IAsync
     /// <remarks>
     /// Without it, the first planning of a fresh installation (thousands of jobs into an empty table) leaves the
     /// statistics saying the table is empty until autovacuum comes round, up to a minute later. In that minute the
-    /// planner reads and sorts every waiting job for each lease instead of walking <c>jobs_lease_order</c>; under load
+    /// planner reads and sorts every waiting job for each lease instead of walking <c>jobs_lease_fair</c>; under load
     /// the leases queued behind each other and the queue drained at half its speed (D67).
     /// </remarks>
     public async Task<int> EnqueueAsync(string queue, IReadOnlyList<PlannedJob> jobs, DateTimeOffset now, CancellationToken cancellationToken)

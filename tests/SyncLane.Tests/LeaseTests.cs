@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using Npgsql;
 using SyncLane.Storage;
 using SyncLane.Tests.Support;
 
@@ -51,6 +52,68 @@ public class LeaseTests : PostgresTest
         var first = (await LeaseAsync("w", Noon.AddHours(2)))!;
 
         Assert.Equal("fresh", first!.DedupKey);
+    }
+
+    [PostgresFact]
+    public async Task The_owner_that_has_waited_longest_is_read_first_not_the_one_that_is_most_up_to_date()
+    {
+        await EnqueueAsync(Noon, Planned("behind", key: "recurring:1", mode: JobMode.Recurring, windowStart: Noon.AddMinutes(-10), windowEnd: Noon));
+        await EnqueueAsync(
+            Noon.AddSeconds(10),
+            Planned("current", key: "recurring:2", mode: JobMode.Recurring, windowStart: Noon.AddMinutes(-1), windowEnd: Noon.AddSeconds(10)));
+
+        var first = await LeaseAsync("w", Noon.AddSeconds(20));
+
+        Assert.Equal("behind", first!.Owner);
+    }
+
+    [PostgresFact]
+    public async Task The_older_parts_of_a_cut_window_wait_with_history_newest_first()
+    {
+        await EnqueueAsync(
+            Noon,
+            Planned("a", key: "initial:1", windowStart: Noon.AddDays(-3), windowEnd: Noon.AddDays(-2)),
+            Planned("b", key: "recurring:1/1", mode: JobMode.Recurring, windowStart: Noon.AddHours(-2), windowEnd: Noon.AddHours(-1)),
+            Planned("c", key: "recurring:1/2", mode: JobMode.Recurring, windowStart: Noon.AddHours(-3), windowEnd: Noon.AddHours(-2)));
+        await EnqueueAsync(
+            Noon.AddMinutes(1),
+            Planned("d", key: "recurring:2", mode: JobMode.Recurring, windowStart: Noon, windowEnd: Noon.AddMinutes(1)));
+
+        var owners = new List<string>();
+        while (await LeaseAsync("w", Noon.AddMinutes(2)) is { } job)
+            owners.Add(job.Owner);
+
+        Assert.Equal(["d", "b", "c", "a"], owners);
+    }
+
+    [PostgresFact]
+    public async Task Taking_a_job_walks_an_index_in_its_own_order_instead_of_sorting_the_jobs()
+    {
+        await using var source = NpgsqlDataSource.Create(ConnectionString!);
+        await using var connection = await source.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+
+        // On a handful of rows PostgreSQL would rather read and sort them all. With both made expensive, a sort in the plan
+        // means that no index has the statement's order.
+        await using (var settings = new NpgsqlCommand("SET LOCAL enable_seqscan = off; SET LOCAL enable_sort = off", connection, transaction))
+            await settings.ExecuteNonQueryAsync();
+
+        await using var explain = new NpgsqlCommand($"EXPLAIN {new JobSql(Schema).Lease}", connection, transaction);
+        explain.Parameters.AddWithValue("queue", Queue);
+        explain.Parameters.AddWithValue("worker", "w");
+        explain.Parameters.AddWithValue("now", Noon);
+        explain.Parameters.AddWithValue("lease_expires_at", Noon + FiveMinutes);
+
+        var plan = new List<string>();
+        await using (var reader = await explain.ExecuteReaderAsync())
+        {
+            // Sequential: reading rows from one data reader.
+            while (await reader.ReadAsync())
+                plan.Add(reader.GetString(0));
+        }
+
+        Assert.Contains(plan, line => line.Contains("jobs_lease_fair"));
+        Assert.DoesNotContain(plan, line => line.Contains("Sort"));
     }
 
     [PostgresFact]

@@ -17,7 +17,7 @@ flowchart LR
 ```
 
 1. **Plan.** Once a minute the planner asks your `IOwnerSource` who is connected, reads in one query what already exists for them, and inserts what is missing. A snapshot type gets one initial job. A windowed type gets its history in slices back to the horizon, anchored to midnight UTC so that two calls on the same day produce the same slices. Each period adds one recurring job; for a windowed type its window starts where coverage ends.
-2. **Take.** A worker slot takes the next job that is due and whose lane has nothing running. Urgent jobs run first, then owners moved forward, then high, normal and low; within a level, types run in the order you declared them, and within a type the newest window runs first, so what is new is never stuck behind history. The row is marked `running` with the worker's name and a lease.
+2. **Take.** A worker slot takes the next job that is due and whose lane has nothing running. Urgent jobs run first, then owners moved forward, then high, normal and low; within a level, types run in the order you declared them, and within a type fresh recurring work runs before history, so what is new is never stuck behind it. Of the fresh jobs the one that has been due longest runs first, so with every slot busy no owner falls behind for good; of history, the newest window. The row is marked `running` with the worker's name and a lease.
 3. **Run.** The handler is called page by page. After every page the cursor and the record count are saved and the lease is renewed. A heartbeat renews the lease while a slow page is in flight.
 4. **Finish.** No next cursor means `completed`. An exception means `failed` and a delay that doubles with every attempt; a `JobThrottledException` means a longer delay. Attempts count since the last saved page, so a long job that fails now and then still finishes. When the regular attempts are used up the job is `deferred`: it steps aside, the rest of its lane runs, and it gets one more attempt once the lane is idle. If that fails too it is `abandoned` and waits for you.
 5. **Recover.** A worker that stops hands its job back with the cursor. A worker that dies stops renewing its lease, and another worker takes the job over; the dead worker's writes are refused from then on.
@@ -137,7 +137,10 @@ WHERE j.id = (
           FROM synclane.jobs AS r
           WHERE r.queue = c.queue AND r.lane = c.lane AND r.id <> c.id
             AND r.status = 'running')
-    ORDER BY (c.status = 'deferred'), c.priority, c.window_start DESC NULLS LAST, c.next_run_at, c.id
+    ORDER BY (c.status = 'deferred'), c.priority,
+             (CASE WHEN c.mode = 'recurring' AND c.dedup_key NOT LIKE '%/%' THEN 'infinity'::timestamptz
+                   ELSE c.window_start END) DESC NULLS LAST,
+             c.next_run_at, c.id
     LIMIT 1
     FOR UPDATE OF c SKIP LOCKED)
 RETURNING j.*;
@@ -147,8 +150,8 @@ The statement in `JobSql.cs` is this one with the schema name filled in and the 
 
 - **Who is a candidate.** A job that is due and is `pending`, `failed`, `running` with a lease that ran out, or `deferred` while nothing else is waiting in its lane.
 - **The lane rule.** A candidate is skipped while another job of its lane is `running`. Note that this does not ask whether that other job's lease is still alive. A lane with a dead worker stays closed until that same job is taken over; only then does the lane move on. This is deliberate, see [The lane is closed by the row, not by the lease](#the-lane-is-closed-by-the-row-not-by-the-lease).
-- **The order.** Deferred jobs last. Then by type, in the order the types were declared. Then the newest window first, so a fresh recurring window runs before older slices of history. Then by due time.
-- **How it is found.** The index `jobs_lease_order` holds the jobs that have not completed in exactly this order, so PostgreSQL walks it from the front and stops at the first job that passes the checks above, instead of reading and sorting every waiting job. On 25,000 waiting jobs that is 0.1 ms instead of 20 ms; under load it was the difference between the lease being the bottleneck and not.
+- **The order.** Deferred jobs last. Then by type, in the order the types were declared. Then fresh recurring jobs, which count as a window at infinity, before everything else of the type: slices of history, the older parts of a recurring window that was cut (their key has a slash), and manual jobs with a window, all of them newest window first. Then by due time, which decides among the fresh ones. An owner has one fresh window at a time, so the newest window first would mean the owner that is furthest behind last; when every slot is busy, as after an outage, it would wait for as long as the others keep getting new work.
+- **How it is found.** The index `jobs_lease_fair` holds the jobs that have not completed in exactly this order, so PostgreSQL walks it from the front and stops at the first job that passes the checks above, instead of reading and sorting every waiting job. On 25,000 waiting jobs that is 0.1 ms instead of 20 ms; under load it was the difference between the lease being the bottleneck and not.
 - **`SKIP LOCKED`.** Two slots asking at once do not wait for each other; each gets a different row.
 
 ### Why the index is needed on top
@@ -217,7 +220,7 @@ Fencing covers what SyncLane writes. What the handler wrote to your own tables b
 
 | What happened | New status | When it runs again |
 | --- | --- | --- |
-| Exception, attempts left | `failed` | After `RetryBaseDelay`, doubled per attempt, plus up to a fifth that differs per job, capped at `RetryMaxDelay`; at once when another job of its queue gets an answer again after failing |
+| Exception, attempts left | `failed` | After `RetryBaseDelay`, doubled per attempt, capped at `RetryMaxDelay`, plus up to a fifth that differs per job; at once when another job of its queue gets an answer again after failing |
 | `JobThrottledException` | `failed` | After the wait it named, or `ThrottleBaseDelay` doubled per attempt, capped at `ThrottleMaxDelay` |
 | `JobPostponedException` | `pending`, the attempt not counted | After the wait it named. A rate budget throws it when a token is far away, and a recipe with a budget when the API says "slow down" |
 | Its queue or owner is paused | `pending`, the attempt not counted, cut where it was | After the resume, from the last saved page |
@@ -230,7 +233,7 @@ The cursor and the processed count are never reset by a failure. Whatever status
 
 **Attempts count failures since the last saved page.** A job that saves a page has shown that it works, so its count starts again. A job of a thousand pages that meets a timeout now and then, hours apart, finishes; a job that fails five times on the same page is deferred. Progress is never lost, because the cursor is saved, so a job that keeps making progress always reaches the end.
 
-**An outage ends for the whole queue at once.** When a job that failed saves its first page again, the API answers again, so the jobs of its queue that failed before that attempt began become `pending` and run now. Without it, each would sleep out its own delay, up to two minutes, and an outage's end would reach the owners one by one. A job is woken once per recovery, not again by every job that recovers beside it, and a woken attempt counts like any other, so a job that fails for a reason of its own is still deferred in time. Only a job that recovers wakes the others: a job that simply succeeds says nothing about the ones that failed, and one owner's broken server would otherwise be asked again after every success of the others.
+**An outage ends for the whole queue at once.** When a job that failed saves its first page again, the API answers again, so the jobs of its queue that failed before that attempt began become `pending` and run now. Without it, each would sleep out its own delay, about a minute, and an outage's end would reach the owners one by one. The fifth that each job adds to its delay keeps the jobs that failed together from waking together, so with more than a few owners one of them tries within seconds of the end. A job is woken once per recovery, not again by every job that recovers beside it, and a woken attempt counts like any other, so a job that fails for a reason of its own is still deferred in time. Only a job that recovers wakes the others: a job that simply succeeds says nothing about the ones that failed, and one owner's broken server would otherwise be asked again after every success of the others.
 
 ### Why `deferred` exists
 
