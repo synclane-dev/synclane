@@ -23,7 +23,7 @@ public sealed class HttpSourceOptions
     public TimeSpan MaxRetryAfter { get; set; } = TimeSpan.FromHours(1);
 
     /// <summary>
-    /// The most pages one job reads with page or offset paging. Reaching it abandons the job, which stops an API that
+    /// The most pages a job's window may hold with page or offset paging. A job that needs more is abandoned, which stops an API that
     /// ignores the page parameter from being read forever. Default 1,000.
     /// </summary>
     public int MaxPagesPerJob { get; set; } = 1000;

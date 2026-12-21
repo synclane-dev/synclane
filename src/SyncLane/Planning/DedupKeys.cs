@@ -17,6 +17,8 @@ internal static class DedupKeys
     public static string RecurringPart(DateTimeOffset periodStart, DateTimeOffset partStart) =>
         $"recurring:{Format(periodStart)}/{Format(partStart)}";
 
+    public static bool IsRecurringPart(string? key) => key is not null && key.StartsWith("recurring:", StringComparison.Ordinal) && key.Contains('/');
+
     public static string Loaded(DateTimeOffset start, DateTimeOffset end) => $"loaded:{Format(start)}/{Format(end)}";
 
     /// <summary>What every job made by a sync-now starts with; the rest only keeps it unique.</summary>

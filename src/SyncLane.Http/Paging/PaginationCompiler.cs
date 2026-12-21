@@ -51,6 +51,9 @@ internal static partial class PaginationCompiler
             return null;
         }
 
+        if (pagination.Order is { } order && !Enum.IsDefined(order))
+            Fail("order", "is not backward or forward");
+
         if (pagination.Start < 0)
             Fail("start", "must be zero or more");
 
@@ -90,6 +93,7 @@ internal static partial class PaginationCompiler
                 if ((pagination.From is null) == (pagination.FromLastRecord is null))
                     Fail("from", "or fromLastRecord is required, and only one of them");
 
+                NotFor("order", pagination.Order);
                 break;
 
             case PaginationType.NextUrl or PaginationType.LinkHeader:
@@ -104,6 +108,7 @@ internal static partial class PaginationCompiler
                 NotFor("sizeParam", pagination.SizeParam);
                 NotFor("fromLastRecord", pagination.FromLastRecord);
                 NotFor("hasMore", pagination.HasMore);
+                NotFor("order", pagination.Order);
                 break;
         }
 

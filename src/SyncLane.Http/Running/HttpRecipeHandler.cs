@@ -53,8 +53,9 @@ public sealed class HttpRecipeHandler : IJobHandler
 
         // A page saves its cursor and makes the attempt count one again, so a count above one with a cursor means the
         // attempt that saved it failed or died afterwards.
-        var cursor = recipe.Paginator.Resume(job.Cursor, failedBefore: job.AttemptCount > 1);
-        var pageRequest = recipe.Paginator.Request(cursor, _options.MaxPagesPerJob);
+        var paginator = recipe.PaginatorFor(job);
+        var cursor = paginator.Resume(job.Cursor, failedBefore: job.AttemptCount > 1);
+        var pageRequest = paginator.Request(cursor, _options.MaxPagesPerJob);
         if (!pageRequest.Succeeded)
             throw new JobAbandonedException(string.Join("; ", pageRequest.Errors));
 
@@ -69,13 +70,20 @@ public sealed class HttpRecipeHandler : IJobHandler
             budget = new Budget(_services.GetRequiredService<RateBudgets>(), rate.Budget, key.Value!, rate.Headers);
         }
         using var answer = await FetchAsync(recipe, job, pageRequest.Value, auth, budget, cancellationToken);
+        if (answer is null)
+            return new JobPage(paginator.NextAfterRefusal(cursor), 0);
 
         var records = recipe.Records.Find(answer.Document.RootElement, recipe.Name);
         if (!records.Succeeded)
-            throw new SyncLaneException(records.Errors);
+        {
+            // Past the end, some APIs leave the list out instead of sending an empty one.
+            return pageRequest.Value.MayBePastEnd
+                ? new JobPage(paginator.NextAfterRefusal(cursor), 0)
+                : throw new SyncLaneException(records.Errors);
+        }
 
         // The next cursor is worked out before the sink runs, so a pagination that cannot go on writes nothing.
-        var next = recipe.Paginator.Next(cursor, new PageAnswer(answer.Document.RootElement, records.Value, answer.Links, answer.Url));
+        var next = paginator.Next(cursor, new PageAnswer(answer.Document.RootElement, records.Value, answer.Links, answer.Url));
         if (!next.Succeeded)
             throw new JobAbandonedException(string.Join("; ", next.Errors));
 
@@ -99,9 +107,10 @@ public sealed class HttpRecipeHandler : IJobHandler
     /// <summary>
     /// Sends the page's request and returns its answer, or throws the exception that gives the right outcome. An answer
     /// that is usually gone a moment later is tried again here: failing the attempt instead would hold the owner's data
-    /// back by the queue's retry delay, fifteen seconds at first, for one 503 in a hundred.
+    /// back by the queue's retry delay, fifteen seconds at first, for one 503 in a hundred. <c>null</c> means the API
+    /// refused a page that may lie past the last one.
     /// </summary>
-    private async Task<Answer> FetchAsync(
+    private async Task<Answer?> FetchAsync(
         CompiledRecipe recipe, Job job, PageRequest page, AuthContext? auth, Budget? budget, CancellationToken cancellationToken)
     {
         // Sequential: a retry follows the try before it.
@@ -110,6 +119,13 @@ public sealed class HttpRecipeHandler : IJobHandler
             try
             {
                 return await FetchOnceAsync(recipe, job, page, auth, budget, cancellationToken);
+            }
+            catch (RefusedPage refused)
+            {
+                if (page.MayBePastEnd)
+                    return null;
+
+                throw refused.Failure;
             }
             catch (PassingFailure passing)
             {
@@ -227,6 +243,9 @@ public sealed class HttpRecipeHandler : IJobHandler
         if (status is 408 or 500 or 502 or 503 or 504)
             throw new PassingFailure(new SyncLaneException(HttpErrors.ServerError(recipe, status)), RetryAfter.From(response, now, maxRetryAfter));
 
+        if (status is 400 or 404 or 416 or 422)
+            throw new RefusedPage(new JobAbandonedException(HttpErrors.RequestRejected(recipe, status).ToString()));
+
         throw status switch
         {
             401 or 403 => new JobAbandonedException(HttpErrors.Unauthorized(recipe, status).ToString()),
@@ -276,6 +295,12 @@ public sealed class HttpRecipeHandler : IJobHandler
         public SyncLaneException Failure { get; } = failure;
 
         public TimeSpan? Asked { get; } = asked;
+    }
+
+    /// <summary>An answer that says there is no such page, or that the request is wrong. Never leaves the handler.</summary>
+    private sealed class RefusedPage(JobAbandonedException failure) : Exception
+    {
+        public JobAbandonedException Failure { get; } = failure;
     }
 
     /// <summary>The rate budget a page's requests draw from, whose bucket, and the headers that say what is left.</summary>

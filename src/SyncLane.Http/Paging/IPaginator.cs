@@ -19,12 +19,21 @@ internal interface IPaginator
 
     /// <summary>The cursor of the page after this one, or <c>null</c> when this was the last page.</summary>
     SyncResult<string?> Next(string? cursor, PageAnswer answer);
+
+    /// <summary>
+    /// The cursor to go on from when the API refused a request with <see cref="PageRequest.MayBePastEnd"/>. Asked only
+    /// of a paging that makes such requests.
+    /// </summary>
+    string? NextAfterRefusal(string? cursor) => null;
 }
 
 /// <summary>What a request needs from the pagination: query parameters to add, or a whole URL to call instead.</summary>
 internal readonly record struct PageRequest(IReadOnlyList<KeyValuePair<string, string>> Query, Uri? Url)
 {
     public static readonly PageRequest None = new([], null);
+
+    /// <summary>The page may lie past the last one, so an API that refuses it has answered, and the job goes on.</summary>
+    public bool MayBePastEnd { get; init; }
 }
 
 /// <summary>What the pagination may look at in an answer.</summary>

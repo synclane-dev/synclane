@@ -52,6 +52,14 @@ public sealed record Job
     /// <summary>End of the range the job covers, or <c>null</c> for a job without a window.</summary>
     public DateTimeOffset? WindowEnd { get; init; }
 
+    /// <summary>
+    /// Whether planning reads this window only once: a slice of history, or an older part of a recurring window that was
+    /// cut because it was longer than a slice. A record missed in it is not read again unless it changes, so a handler
+    /// for an API that pages by number or offset reads it from the last page to the first. Recipes do this.
+    /// </summary>
+    public bool WindowReadOnce =>
+        WindowEnd is not null && (Mode == JobMode.Initial || Mode == JobMode.Recurring && Planning.DedupKeys.IsRecurringPart(DedupKey));
+
     /// <summary>What makes the job unique for its owner and type. <c>null</c> means it is never treated as a duplicate.</summary>
     public string? DedupKey { get; init; }
 
