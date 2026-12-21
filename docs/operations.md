@@ -227,7 +227,7 @@ More instances or more slots make more accounts load side by side. They do not m
 
 **Per environment.** Every number here can come from configuration instead of code, with `AddSyncLane(configuration, ...)`: see [Settings from configuration](configuration.md#settings-from-configuration). Raise `Concurrency` or widen `every` in one environment without a deploy.
 
-**`MaxAttempts`** counts pick-ups since the job last saved a page, so it limits failures in a row, not over a job's life. A throttle counts only when the recipe or handler has no rate budget; with one, the budget's pause is what protects the API, and the job is postponed instead. With the defaults a job that keeps failing on one page is deferred after about fifteen minutes of ordinary failures, asked again at most every two minutes,, or more than an hour of unbudgeted throttling.
+**`MaxAttempts`** counts pick-ups since the job last saved a page, so it limits failures in a row, not over a job's life. A throttle counts only when the recipe or handler has no rate budget; with one, the budget's pause is what protects the API, and the job is postponed instead. With the defaults a job that keeps failing on one page is deferred after about fifteen minutes of ordinary failures, asked again about once a minute, or more than an hour of unbudgeted throttling.
 
 A job whose budget keeps being refused waits as long as the budget's pause, which grows to five minutes, and is never deferred for it: it shows as `pending` with an `SL5105` error, and `synclane.budget.paused` grows. That is the signal to look at the account.
 
@@ -407,7 +407,7 @@ Migrations are only ever added, and each one only adds. An instance still runnin
 
 A table created by SyncLane 0.1, before the migrations table existed, is adopted as it is: migration 1 finds the table and indexes in place and only records itself.
 
-Migrations 5 and 14 build indexes on `jobs`, and a plain `CREATE INDEX` blocks writes to the table while it runs. On a large table, create them first without blocking. The migration then finds them and skips them:
+Migrations 5, 14 and 24 build indexes on `jobs`, and a plain `CREATE INDEX` blocks writes to the table while it runs. On a large table, create them first without blocking. The migration then finds them and skips them:
 
 ```sql
 CREATE INDEX CONCURRENTLY IF NOT EXISTS jobs_open
@@ -417,9 +417,14 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS jobs_finished
 CREATE INDEX CONCURRENTLY IF NOT EXISTS jobs_lease_order
     ON synclane.jobs (queue, (status = 'deferred'), priority, window_start DESC NULLS LAST, next_run_at, id)
     WHERE status <> 'completed';
+CREATE INDEX CONCURRENTLY IF NOT EXISTS jobs_lease_fair
+    ON synclane.jobs (queue, (status = 'deferred'), priority,
+        (CASE WHEN mode = 'recurring' AND dedup_key NOT LIKE '%/%' THEN 'infinity'::timestamptz ELSE window_start END) DESC NULLS LAST,
+        next_run_at, id)
+    WHERE status <> 'completed';
 ```
 
-`jobs_lease_order` covers only jobs that have not completed, so even on a table with a long history it is usually built in a moment.
+`jobs_lease_order` and `jobs_lease_fair` cover only jobs that have not completed, so even on a table with a long history they are usually built in a moment. Workers since migration 24 use `jobs_lease_fair`; `jobs_lease_order` stays for older instances during a rolling deploy.
 
 ## Running the schema yourself
 

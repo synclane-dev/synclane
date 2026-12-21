@@ -20,16 +20,18 @@ internal static class FailurePolicy
     /// <summary>
     /// The wait before the next attempt. A failure's wait is spread by up to a fifth of itself, by job: an outage fails
     /// every owner's job within seconds, and without the spread they would all try again in the same second when it ends.
-    /// The spread comes from the job's id, so a job always waits the same and tests can count on it, and it only adds, so
-    /// no job runs out of attempts sooner than the delays promise.
+    /// It
+    /// comes on top of the longest delay too: cut off there, jobs that failed together in a long outage would all sleep and
+    /// wake as one, with nobody awake in between to notice that the outage is over. The spread comes from the job's id, so a
+    /// job always waits the same and tests can count on it, and it only adds, so no job runs out of attempts sooner than the
+    /// delays promise.
     /// </summary>
     public static TimeSpan Delay(QueueOptions queue, int attempt, Exception exception, long jobId)
     {
         if (Find<JobThrottledException>(exception) is not { } throttled)
         {
             var delay = Backoff(attempt, queue.RetryBaseDelay, queue.RetryMaxDelay);
-            var spread = TimeSpan.FromTicks((long)(delay.Ticks * Spread(jobId)));
-            return delay + spread < queue.RetryMaxDelay ? delay + spread : queue.RetryMaxDelay;
+            return delay + TimeSpan.FromTicks((long)(delay.Ticks * Spread(jobId)));
         }
 
         return throttled.RetryAfter ?? Backoff(attempt, queue.ThrottleBaseDelay, queue.ThrottleMaxDelay);

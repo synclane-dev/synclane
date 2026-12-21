@@ -230,13 +230,13 @@ public class RunnerTests : PostgresTest
     {
         var handler = new ScriptedHandler((_, _) => Task.FromResult(new JobPage(null, 1)));
         await EnqueueAsync(Noon, Planned("a", key: "1"));
-        // Eleven regular attempts and the deferred one were all taken, and the worker went down each time.
-        await ExecuteAsync($"UPDATE {Schema}.jobs SET attempt_count = 12");
+        // Seventeen regular attempts and the deferred one were all taken, and the worker went down each time.
+        await ExecuteAsync($"UPDATE {Schema}.jobs SET attempt_count = 18");
 
         var job = await RunAsync(handler, enqueue: false);
 
         Assert.Empty(handler.Cursors);
-        Assert.Equal((JobStatus.Abandoned, 13), (job.Status, job.AttemptCount));
+        Assert.Equal((JobStatus.Abandoned, 19), (job.Status, job.AttemptCount));
     }
 
     [PostgresFact]

@@ -313,7 +313,13 @@ internal sealed class JobSql
                       AND NOT EXISTS (
                           SELECT 1 FROM {schema}.{PausesTableName} AS q
                           WHERE q.queue = @queue AND q.owner = '' AND (q.until IS NULL OR q.until > @now))
-                    ORDER BY (c.status = 'deferred'), c.priority, c.window_start DESC NULLS LAST, c.next_run_at, c.id
+                    -- Fresh recurring work first, the longest due before the others; then history, the newest window first.
+                    -- An owner has one fresh window at a time, so taking the newest first would take the owner that is
+                    -- furthest behind last, and with every slot busy, not at all. The older parts of a cut window, the
+                    -- ones with a slash in their key, are history. jobs_lease_fair has this very expression.
+                    ORDER BY (c.status = 'deferred'), c.priority,
+                             (CASE WHEN c.mode = 'recurring' AND c.dedup_key NOT LIKE '%/%' THEN 'infinity'::timestamptz ELSE c.window_start END) DESC NULLS LAST,
+                             c.next_run_at, c.id
                     LIMIT 1
                     FOR UPDATE OF c SKIP LOCKED)
                 RETURNING {leasedColumns}, {ownerName}
