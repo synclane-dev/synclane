@@ -16,6 +16,7 @@ namespace SyncLane.Cli.Commands;
 internal static partial class RehearseCommand
 {
     private const string NoVersion = "none";
+    private const string DefaultSlice = "1d";
 
     /// <summary>Several worlds, because one can go well by luck; always the same, so two runs can be compared.</summary>
     private static readonly int[] Seeds = [1, 2, 3];
@@ -25,7 +26,7 @@ internal static partial class RehearseCommand
         var recipe = new Argument<string>("recipe") { Description = "The recipe file, such as one 'synclane init' wrote and 'synclane test' ran." };
         var every = new Option<string>("--every") { Description = "How often the job type runs: a length such as 15m, 1h or 1d.", DefaultValueFactory = _ => "15m" };
         var overlap = new Option<string?>("--overlap") { Description = "The job type's overlap. Left out, the one that is right for the recipe." };
-        var slice = new Option<string>("--slice") { Description = "The job type's slice.", DefaultValueFactory = _ => "1d" };
+        var slice = new Option<string?>("--slice") { Description = $"The job type's slice. Left out, {DefaultSlice}." };
         var key = new Option<string>("--keyed-by") { Description = "The path given to KeyedBy(...).", DefaultValueFactory = _ => RehearsalSettings.DefaultKey };
         var version = new Option<string>("--versioned-by")
         {
@@ -33,7 +34,7 @@ internal static partial class RehearseCommand
             DefaultValueFactory = _ => RehearsalSettings.DefaultVersion
         };
 
-        // Hidden until it takes every kind of recipe and the docs describe it (D103).
+        // Hidden until the docs describe it (D103).
         var command = new Command("rehearse", "Runs a recipe through a year's worth of faults against a local twin of its API, says whether a record was lost, why, and which setting keeps it.")
         {
             recipe, every, overlap, slice, key, version
@@ -41,7 +42,7 @@ internal static partial class RehearseCommand
         command.Hidden = true;
         command.SetAction((result, cancellationToken) => RunAsync(
             result.GetValue(recipe)!,
-            new Asked(result.GetValue(every)!, result.GetValue(overlap), result.GetValue(slice)!, result.GetValue(key)!, result.GetValue(version)!),
+            new Asked(result.GetValue(every)!, result.GetValue(overlap), result.GetValue(slice), result.GetValue(key)!, result.GetValue(version)!),
             host, cancellationToken));
         return command;
     }
@@ -134,7 +135,7 @@ internal static partial class RehearseCommand
         }
 
         report.Why(causes);
-        report.Fix(remedy, tried);
+        report.Fix(causes, remedy, tried);
         report.Circumstances(ends);
         return 1;
     }
@@ -174,8 +175,16 @@ internal static partial class RehearseCommand
             return TimeSpan.Zero;
         }
 
+        // An option that would change nothing is refused, so nobody takes it for a setting that was tried.
+        var windowed = RecipeWindow.Of(recipe).Exists;
+        foreach (var (option, value) in new[] { ("--overlap", asked.Overlap), ("--slice", asked.Slice) })
+        {
+            if (!windowed && value is not null)
+                errors.Add(CliErrors.OptionNeedsWindow(option, recipe.Name));
+        }
+
         var every = Read("--every", asked.Every);
-        var slice = Read("--slice", asked.Slice);
+        var slice = Read("--slice", asked.Slice ?? DefaultSlice);
         var overlap = asked.Overlap is { } given ? Read("--overlap", given, zero: true) : RehearsalSettings.OverlapFor(recipe, every);
 
         // Checked here, before the twin writes records by them; the table would check them only when the worker starts.
@@ -187,7 +196,11 @@ internal static partial class RehearseCommand
 
         return errors.Count > 0
             ? SyncResult<RehearsalSettings>.Failure([.. errors])
-            : SyncResult<RehearsalSettings>.Success(new RehearsalSettings(every, overlap, slice, asked.KeyedBy, asked.VersionedBy == NoVersion ? null : asked.VersionedBy) { Windows = asked.Windows });
+            : SyncResult<RehearsalSettings>.Success(new RehearsalSettings(every, overlap, slice, asked.KeyedBy, asked.VersionedBy == NoVersion ? null : asked.VersionedBy)
+            {
+                HasWindow = windowed,
+                Windows = asked.Windows ?? (windowed ? RehearsalSettings.DefaultWindows : RehearsalSettings.DefaultRuns)
+            });
     }
 
     /// <summary>A length such as <c>90s</c>, <c>15m</c>, <c>1h</c> or <c>7d</c>, or <c>null</c>.</summary>
@@ -211,6 +224,6 @@ internal static partial class RehearseCommand
 
     /// <summary>The options as they were typed, and how many windows a world lasts for, which is not an option.</summary>
     internal sealed record Asked(
-        string Every = "15m", string? Overlap = null, string Slice = "1d", string KeyedBy = RehearsalSettings.DefaultKey, string VersionedBy = RehearsalSettings.DefaultVersion,
-        int Windows = RehearsalSettings.DefaultWindows);
+        string Every = "15m", string? Overlap = null, string? Slice = null, string KeyedBy = RehearsalSettings.DefaultKey, string VersionedBy = RehearsalSettings.DefaultVersion,
+        int? Windows = null);
 }

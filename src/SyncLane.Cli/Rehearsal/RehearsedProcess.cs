@@ -114,7 +114,10 @@ internal sealed class RehearsedProcess : IAsyncDisposable
             {
                 queue.Concurrency = 2;
                 queue.Owners<OneOwner>();
-                queue.Windowed<HttpRecipeHandler>(JobType, horizon: settings.Horizon, slice: settings.Slice, every: settings.Every, overlap: settings.Overlap);
+                if (settings.HasWindow)
+                    queue.Windowed<HttpRecipeHandler>(JobType, horizon: settings.Horizon, slice: settings.Slice, every: settings.Every, overlap: settings.Overlap);
+                else
+                    queue.Snapshot<HttpRecipeHandler>(JobType, every: settings.Every);
             });
         });
         services.AddSyncLaneHttp(http => http.Recipe(JobType, recipe).WriteToPostgres(Table, table =>

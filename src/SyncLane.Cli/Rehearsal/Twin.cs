@@ -3,14 +3,16 @@ using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using SyncLane.Http;
 
 namespace SyncLane.Cli.Rehearsal;
 
 /// <summary>
-/// A local twin of the API a recipe describes. It reads the window and the page the way the recipe sends them, puts the
-/// records where the recipe looks for them, and its records go on changing between two requests. It checks no
-/// credential, and what the recipe does not say about the API it cannot know.
+/// A local twin of the API a recipe describes. It reads the page the way the recipe asks for it, puts the records and the
+/// way to the next page where the recipe looks for them, and its records go on changing between two requests. It checks
+/// no credential, and what the recipe does not say about the API it cannot know. The window it reads from two headers of
+/// its own (<see cref="Rehearsed"/>), since a recipe may write it anywhere: in a path, a filter or a body.
 /// </summary>
 /// <remarks>
 /// It is not neutral. What loses records is rare at random, so the twin makes it happen at the moment it does harm:
@@ -19,7 +21,7 @@ namespace SyncLane.Cli.Rehearsal;
 /// window; if that one were struck too, no setting would be right. Every change goes through <see cref="MoveUp"/>, which
 /// keeps the rule: a slow machine or a slow answer leaves time for any change to move the pages of a reader.
 /// </remarks>
-internal sealed class Twin
+internal sealed partial class Twin
 {
     /// <summary>What the twin allows, and what a rate budget of the recipe is declared with.</summary>
     public const int RequestsPerSecond = 5;
@@ -33,8 +35,14 @@ internal sealed class Twin
     private const double RecordsPerPeriod = 1.3 * LargestPage;
     private const double FailedShare = 0.01;
     private const double SlowShare = 0.001;
-    private const string WindowStart = "{{window.start}}";
-    private const string WindowEnd = "{{window.end}}";
+    private const string StartHeader = "Rehearsal-Window-Start";
+    private const string EndHeader = "Rehearsal-Window-End";
+
+    /// <summary>What the twin adds to the URL of the next page, for an API that writes that URL itself.</summary>
+    private const string AfterParam = "rehearsal_after";
+
+    /// <summary>Of a list that is read whole on each run, one step in this many makes a new record: it must not outgrow a run.</summary>
+    private const int StepsPerNewRecord = 10;
     private static readonly TimeSpan Slowness = TimeSpan.FromSeconds(45);
 
     /// <summary>How long the world stands still for a client that is between two pages; a client gone for longer has failed.</summary>
@@ -54,13 +62,17 @@ internal sealed class Twin
     private readonly Random _luck;
     private readonly Lock _gate = new();
     private readonly TwinRecords _records = new();
-    private readonly string _startParam;
-    private readonly string _endParam;
     private readonly HashSet<(int Index, int Version)> _listed = [];
-    private readonly Dictionary<(DateTimeOffset From, DateTimeOffset To), HashSet<int>> _firstListed = [];
+    private readonly Dictionary<Reading, HashSet<int>> _firstListed = [];
+
+    /// <summary>Where a record was when its page was read, for a cursor made of the last record: it goes on from there, even if the record has changed since.</summary>
+    private readonly Dictionary<(DateTimeOffset From, DateTimeOffset To, string Cursor), DateTimeOffset> _places = [];
 
     /// <summary>The windows that are being read by number, and how many records of each the reader has behind it.</summary>
-    private readonly Dictionary<(DateTimeOffset From, DateTimeOffset To), int> _reading = [];
+    private readonly Dictionary<Reading, int> _reading = [];
+    private int _runs;
+    private int _movedInRun;
+    private int _steps;
     private DateTimeOffset _nextStep;
     private DateTimeOffset _answered;
     private DateTimeOffset _standsUntil;
@@ -75,14 +87,12 @@ internal sealed class Twin
         (_recipe, _settings, _clock, _trouble) = (recipe, settings, clock, trouble);
         _world = new Random(seed);
         _luck = new Random(seed + 1);
-        _startParam = Param(recipe, WindowStart)!;
-        _endParam = Param(recipe, WindowEnd)!;
         _lateBy = TimeSpan.FromSeconds(recipe.Window?.LateBy ?? 0);
         _step = settings.Every / RecordsPerPeriod;
 
         var now = clock.GetUtcNow();
-        for (var n = 0; n < RehearsalSettings.HistoryRecords; n++)
-            _records.Add(now - settings.Horizon + settings.Horizon * n / RehearsalSettings.HistoryRecords);
+        for (var n = 0; n < settings.HistoryRecords; n++)
+            _records.Add(now - settings.Horizon + settings.Horizon * n / settings.HistoryRecords);
 
         _nextStep = now + _step;
         _refilled = now;
@@ -96,28 +106,35 @@ internal sealed class Twin
     public List<(DateTimeOffset From, DateTimeOffset To)> Lowered { get; } = [];
 
     /// <summary>Why the twin cannot stand in for this recipe's API, or <c>null</c> when it can.</summary>
-    public static string? CannotRehearse(HttpRecipe recipe)
+    public static string? CannotRehearse(HttpRecipe recipe) =>
+        recipe.Window?.Format == WindowFormat.Date && RecipeWindow.Of(recipe).Exists ? "its window is written as dates without a time" : null;
+
+    /// <summary>
+    /// The recipe as it is rehearsed: with pages small enough for a period of a few of them, its window in two headers
+    /// the twin reads, one host instead of one per owner, and no credential.
+    /// </summary>
+    public static HttpRecipe Rehearsed(HttpRecipe recipe)
     {
-        if (Param(recipe, WindowStart) is null || Param(recipe, WindowEnd) is null)
-            return "its window is not two query parameters that hold {{window.start}} and {{window.end}}";
+        var window = RecipeWindow.Of(recipe);
+        var headers = new Dictionary<string, string>(recipe.Request.Headers);
+        if (window.HasStart)
+            headers[StartHeader] = "{{window.start}}";
 
-        if (recipe.Window?.Format == WindowFormat.Date)
-            return "its window is written as dates without a time";
+        if (window.HasEnd)
+            headers[EndHeader] = "{{window.end}}";
 
-        return recipe.Pagination switch
+        return recipe with
         {
-            null or { Type: PaginationType.Page or PaginationType.Offset } or { Type: PaginationType.Cursor, From: not null } => null,
-            { Type: PaginationType.Cursor } => "its cursor is taken from the last record",
-            _ => "its next page is a URL in the answer"
+            Auth = null,
+            Request = recipe.Request with
+            {
+                Headers = headers,
+                Url = recipe.Request.Hosts is null ? recipe.Request.Url : Host().Replace(recipe.Request.Url, "$1api.example.com", 1),
+                Hosts = null
+            },
+            Pagination = recipe.Pagination is { Size: > LargestPage } paging ? paging with { Size = LargestPage } : recipe.Pagination
         };
     }
-
-    /// <summary>The recipe as it is rehearsed: with pages small enough for a period of a few of them, and no credential.</summary>
-    public static HttpRecipe Rehearsed(HttpRecipe recipe) => recipe with
-    {
-        Auth = null,
-        Pagination = recipe.Pagination is { Size: > LargestPage } paging ? paging with { Size = LargestPage } : recipe.Pagination
-    };
 
     /// <summary>The answer, and the records on its page.</summary>
     public async Task<(HttpResponseMessage Response, IReadOnlyList<TwinRecord> Page)> AnswerAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -179,23 +196,27 @@ internal sealed class Twin
 
     private (HttpResponseMessage Response, IReadOnlyList<TwinRecord> Page) Page(HttpRequestMessage request, DateTimeOffset now)
     {
-        var query = request.RequestUri!.Query.TrimStart('?').Split('&').Select(pair => pair.Split('=', 2))
-            .ToDictionary(pair => Uri.UnescapeDataString(pair[0]), pair => Uri.UnescapeDataString(pair[^1]), StringComparer.Ordinal);
-        var from = Time(query[_startParam]);
-        var to = Time(query[_endParam]);
-        var window = (from, to);
+        // Without a start or an end, the list is open on that side.
+        var from = Time(request, StartHeader) ?? DateTimeOffset.MinValue;
+        var to = Time(request, EndHeader) ?? DateTimeOffset.MaxValue;
         var paging = _recipe.Pagination;
         var size = paging is null ? int.MaxValue - 1 : paging.Size ?? LargestPage;
-        var skip = 0;
-        if (paging?.Param is { } param && query.TryGetValue(param, out var place))
+        var byLink = paging?.Type is PaginationType.NextUrl or PaginationType.LinkHeader;
+        var place = paging is null ? null : Parameter(request.RequestUri!, byLink ? AfterParam : paging.Param!);
+        var skip = paging?.Type switch
         {
-            if (paging.Type == PaginationType.Cursor)
-                from = new DateTimeOffset(long.Parse(Encoding.UTF8.GetString(Base64Url.DecodeFromChars(place)), CultureInfo.InvariantCulture) + 1, TimeSpan.Zero);
-            else if (paging.Type == PaginationType.Page)
-                skip = (int.Parse(place, CultureInfo.InvariantCulture) - (paging.Start ?? 1)) * size;
-            else
-                skip = int.Parse(place, CultureInfo.InvariantCulture) - (paging.Start ?? 0);
-        }
+            PaginationType.Page when place is not null => (int.Parse(place, CultureInfo.InvariantCulture) - (paging.Start ?? 1)) * size,
+            PaginationType.Offset when place is not null => int.Parse(place, CultureInfo.InvariantCulture) - (paging.Start ?? 0),
+            _ => 0
+        };
+
+        var byCursor = byLink || paging?.Type == PaginationType.Cursor;
+        if (!_settings.HasWindow && skip == 0 && !(byCursor && place is not null))
+            _runs++;
+
+        var window = new Reading(from, to, _runs);
+        if (byCursor && place is not null)
+            from = (paging!.FromLastRecord is null ? Marked(place) : _places[(window.From, window.To, place)]).AddTicks(1);
 
         var first = FirstListed(window, now);
         var records = _records.Find(from, to, skip, size + 1, now);
@@ -213,27 +234,56 @@ internal sealed class Twin
             if (paging?.HasMore is { } hasMore)
                 Put(root, hasMore, more);
             if (paging is { Type: PaginationType.Cursor, From: { } cursor })
-                Put(root, cursor, more ? Base64Url.EncodeToString(Encoding.UTF8.GetBytes(records[^1].ChangedAt.UtcTicks.ToString(CultureInfo.InvariantCulture))) : null);
+                Put(root, cursor, more ? Mark(records[^1]) : null);
+            if (paging is { Type: PaginationType.NextUrl, From: { } link })
+                Put(root, link, more ? NextUrl(request.RequestUri!, records[^1]) : null);
             answer = root;
         }
+
+        if (paging?.FromLastRecord is { } property && records.Count > 0)
+            _places[(window.From, window.To, list[^1]![property]!.ToString())] = records[^1].ChangedAt;
 
         if (more && paging?.Type is PaginationType.Page or PaginationType.Offset)
             _reading[window] = skip + records.Count;
         else
             _reading.Remove(window);
 
+        // Nothing tells some recipes which page is the last, so they ask on until one is empty.
+        var asksOn = paging is { Type: PaginationType.Page, Size: null } or { FromLastRecord: not null, HasMore: null } && records.Count > 0;
+
         _answered = now;
-        _standsUntil = more ? now + BetweenPages : default;
+        _standsUntil = more || asksOn ? now + BetweenPages : default;
         if (next is not null && _trouble.HasFlag(Trouble.MovedPages))
             MovePages(records, next, first, now);
-        else if (next is null && _trouble.HasFlag(Trouble.LateChanges))
+        else if (next is null && !asksOn && _trouble.HasFlag(Trouble.LateChanges))
             ChangeLate(to, now);
 
-        return (new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(answer.ToJsonString(), Encoding.UTF8, "application/json") }, records);
+        var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(answer.ToJsonString(), Encoding.UTF8, "application/json") };
+        if (more && paging?.Type == PaginationType.LinkHeader)
+            response.Headers.TryAddWithoutValidation("Link", $"<{NextUrl(request.RequestUri!, records[^1])}>; rel=\"next\"");
+
+        return (response, records);
     }
 
+    /// <summary>A place in the list that no change moves: right after this record, where it is now.</summary>
+    private static string Mark(TwinRecord record) =>
+        Base64Url.EncodeToString(Encoding.UTF8.GetBytes(record.ChangedAt.UtcTicks.ToString(CultureInfo.InvariantCulture)));
+
+    private static DateTimeOffset Marked(string place) =>
+        new(long.Parse(Encoding.UTF8.GetString(Base64Url.DecodeFromChars(place)), CultureInfo.InvariantCulture), TimeSpan.Zero);
+
+    /// <summary>The URL of the page after this one: the same request, with the place to go on from.</summary>
+    private static string NextUrl(Uri request, TwinRecord last)
+    {
+        var kept = request.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries).Where(pair => !pair.StartsWith(AfterParam + "=", StringComparison.Ordinal));
+        return $"{request.GetLeftPart(UriPartial.Path)}?{string.Join('&', kept.Append($"{AfterParam}={Mark(last)}"))}";
+    }
+
+    private static string? Parameter(Uri url, string name) => url.Query.TrimStart('?').Split('&').Select(pair => pair.Split('=', 2))
+        .Where(pair => Uri.UnescapeDataString(pair[0]) == name).Select(pair => Uri.UnescapeDataString(pair[^1])).FirstOrDefault();
+
     /// <summary>The records no window before this one has listed.</summary>
-    private HashSet<int> FirstListed((DateTimeOffset From, DateTimeOffset To) window, DateTimeOffset now)
+    private HashSet<int> FirstListed(Reading window, DateTimeOffset now)
     {
         if (!_firstListed.TryGetValue(window, out var first))
         {
@@ -253,6 +303,10 @@ internal sealed class Twin
         if (!first.Remove(next.Index) || _records.IsStruck(next) || now >= _ends)
             return;
 
+        // A struck record changes no more. A list this short would soon stand still if every page of every run struck one.
+        if (!_settings.HasWindow && _movedInRun == _runs)
+            return;
+
         var from = _world.Next(page.Count);
         for (var n = 0; n < page.Count; n++)
         {
@@ -261,6 +315,7 @@ internal sealed class Twin
 
             _records.Strike(next);
             _movedPages++;
+            _movedInRun = _runs;
             return;
         }
     }
@@ -272,7 +327,7 @@ internal sealed class Twin
     private bool MoveUp(TwinRecord record, DateTimeOffset at)
     {
         var skipped = new List<TwinRecord>();
-        foreach (var ((from, to), read) in _reading)
+        foreach (var ((from, to, _), read) in _reading)
         {
             if (record.ChangedAt < from || record.ChangedAt >= to)
                 continue;
@@ -315,6 +370,9 @@ internal sealed class Twin
         var written = new JsonObject { [VersionField] = record.Version };
         Put(written, _settings.KeyedBy, record.Id);
         Put(written, _settings.VersionedBy ?? RehearsalSettings.DefaultVersion, record.ChangedAt.ToString("O", CultureInfo.InvariantCulture));
+        if (_recipe.Pagination?.FromLastRecord is { } property && !written.ContainsKey(property))
+            written[property] = record.Id;
+
         return written;
     }
 
@@ -329,7 +387,9 @@ internal sealed class Twin
         {
             // What waited for a client happens after the last answer, which did not show it.
             var at = _nextStep > _answered ? _nextStep : _answered;
-            _records.Add(at);
+            if (_settings.HasWindow || _steps++ % StepsPerNewRecord == 0)
+                _records.Add(at);
+
             if (_records.Any(_world) is { } record)
                 MoveUp(record, at);
         }
@@ -347,15 +407,15 @@ internal sealed class Twin
         return true;
     }
 
+    private DateTimeOffset? Time(HttpRequestMessage request, string header) =>
+        request.Headers.TryGetValues(header, out var values) ? Time(values.First()) : null;
+
     private DateTimeOffset Time(string text) => _recipe.Window?.Format switch
     {
         WindowFormat.Unix => DateTimeOffset.FromUnixTimeSeconds(long.Parse(text, CultureInfo.InvariantCulture)),
         WindowFormat.UnixMilliseconds => DateTimeOffset.FromUnixTimeMilliseconds(long.Parse(text, CultureInfo.InvariantCulture)),
         _ => DateTimeOffset.Parse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal)
     };
-
-    private static string? Param(HttpRecipe recipe, string placeholder) =>
-        recipe.Request.Query.Where(pair => pair.Value == placeholder).Select(pair => pair.Key).FirstOrDefault();
 
     /// <summary>Writes a value where a record path such as <c>$.paging.next</c> reads it.</summary>
     private static void Put(JsonObject root, string path, JsonNode? value)
@@ -367,6 +427,12 @@ internal sealed class Twin
 
         at[names[^1]] = value;
     }
+
+    [GeneratedRegex("^(https?://)[^/?#]+")]
+    private static partial Regex Host();
+
+    /// <summary>One reading of the list: a window, or one run of a recipe that has none.</summary>
+    private readonly record struct Reading(DateTimeOffset From, DateTimeOffset To, int Run);
 }
 
 /// <summary>The network of one rehearsed process: it leads to the twin only, and to nothing once the process is dead.</summary>

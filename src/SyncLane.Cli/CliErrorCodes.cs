@@ -69,7 +69,7 @@ public static class CliErrorCodes
     /// <summary>The PostgreSQL server given to <c>synclane rehearse</c> cannot be used.</summary>
     public const string RehearsalDatabaseUnusable = "SL6021";
 
-    /// <summary>The recipe describes an API that <c>synclane rehearse</c> has no twin for yet.</summary>
+    /// <summary>The recipe describes an API that <c>synclane rehearse</c> has no twin for.</summary>
     public const string NotRehearsable = "SL6022";
 
     /// <summary>An option of <c>synclane rehearse</c> is neither a length of time nor a record path.</summary>
@@ -77,4 +77,7 @@ public static class CliErrorCodes
 
     /// <summary>A rehearsal could not go on, so it says nothing about the recipe.</summary>
     public const string RehearsalStuck = "SL6024";
+
+    /// <summary>An option of <c>synclane rehearse</c> has nothing to act on in this recipe.</summary>
+    public const string RehearsalOptionUnused = "SL6025";
 }

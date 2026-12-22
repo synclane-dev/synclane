@@ -64,4 +64,13 @@ internal static class Diagnosis
 
         return remedy == settings ? null : remedy;
     }
+
+    /// <summary>
+    /// Whether the recipe reads its history by page number from the first page to the last. Each slice of history is read
+    /// once, so what moves under that reader is lost whatever the settings are; SyncLane reads it from the last page to
+    /// the first instead when the recipe sends the end of the window and does not ask for the other order.
+    /// </summary>
+    public static bool ReadsHistoryForward(HttpRecipe recipe) =>
+        recipe.Pagination is { Type: PaginationType.Page or PaginationType.Offset } paging
+        && RecipeWindow.Of(recipe) is { Exists: true, HasEnd: var hasEnd } && (!hasEnd || paging.Order == PageOrder.Forward);
 }
