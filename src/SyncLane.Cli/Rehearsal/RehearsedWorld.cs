@@ -173,14 +173,11 @@ internal sealed class RehearsedWorld(HttpRecipe recipe, RehearsalSettings settin
         foreach (var (fault, count) in new[] { (Fault.Kill, Kills), (Fault.Deploy, Deploys), (Fault.Freeze, Freezes), (Fault.DatabaseOutage, DatabaseOutages) })
             faults.AddRange(Enumerable.Range(0, count).Select(_ => (Some(), fault)));
 
-        foreach (var (spells, count, lasting) in new[] { (twin.Outages, ApiOutages, ApiOutage), (twin.Lowered, LoweredLimits, LoweredLimit) })
-        {
-            for (var n = 0; n < count; n++)
-            {
-                var from = Start + Some();
-                spells.Add((from, from + lasting));
-            }
-        }
+        IEnumerable<(DateTimeOffset From, DateTimeOffset To)> Spells(int count, TimeSpan lasting) =>
+            Enumerable.Range(0, count).Select(_ => Start + Some()).Select(from => (from, from + lasting));
+
+        twin.Outages.AddRange(Spells(ApiOutages, ApiOutage));
+        twin.Lowered.AddRange(Spells(LoweredLimits, LoweredLimit));
 
         // Left out only now, so that the ones that stay happen when they did in the world with all of them.
         if (!trouble.HasFlag(Trouble.Interruptions))

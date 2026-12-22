@@ -152,7 +152,7 @@ internal sealed class DatabaseDoor : IAsyncDisposable
             // Not in the constructor: it throws for a caller that has hung up, and that must not end the listening.
             _process.NoDelay = true;
             if (IsFile(host))
-                await _server.ConnectAsync(new UnixDomainSocketEndPoint(Path.Combine(host, $".s.PGSQL.{port}")), cancellationToken);
+                await _server.ConnectAsync(new UnixDomainSocketEndPoint(Path.Join(host, $".s.PGSQL.{port}")), cancellationToken);
             else
                 await _server.ConnectAsync(host, port, cancellationToken);
 
