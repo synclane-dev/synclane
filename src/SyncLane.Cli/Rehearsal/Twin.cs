@@ -16,7 +16,8 @@ namespace SyncLane.Cli.Rehearsal;
 /// It is not neutral. What loses records is rare at random, so the twin makes it happen at the moment it does harm:
 /// a record changes on a page just read, and a change shows up right after its window was read. It stays fair by one
 /// rule: a record is struck once, in the first window that lists it. Settings that are right read it again in a later
-/// window; if that one were struck too, no setting would be right.
+/// window; if that one were struck too, no setting would be right. Every change goes through <see cref="MoveUp"/>, which
+/// keeps the rule: a slow machine or a slow answer leaves time for any change to move the pages of a reader.
 /// </remarks>
 internal sealed class Twin
 {
@@ -57,6 +58,9 @@ internal sealed class Twin
     private readonly string _endParam;
     private readonly HashSet<(int Index, int Version)> _listed = [];
     private readonly Dictionary<(DateTimeOffset From, DateTimeOffset To), HashSet<int>> _firstListed = [];
+
+    /// <summary>The windows that are being read by number, and how many records of each the reader has behind it.</summary>
+    private readonly Dictionary<(DateTimeOffset From, DateTimeOffset To), int> _reading = [];
     private DateTimeOffset _nextStep;
     private DateTimeOffset _answered;
     private DateTimeOffset _standsUntil;
@@ -134,7 +138,7 @@ internal sealed class Twin
         lock (_gate)
         {
             var now = _clock.GetUtcNow();
-            foreach (var record in page.Where(record => _records.Change(record, now)).Take(Outdated).ToList())
+            foreach (var record in page.Where(record => MoveUp(record, now)).Take(Outdated).ToList())
                 _records.Strike(record);
         }
     }
@@ -213,6 +217,11 @@ internal sealed class Twin
             answer = root;
         }
 
+        if (more && paging?.Type is PaginationType.Page or PaginationType.Offset)
+            _reading[window] = skip + records.Count;
+        else
+            _reading.Remove(window);
+
         _answered = now;
         _standsUntil = more ? now + BetweenPages : default;
         if (next is not null && _trouble.HasFlag(Trouble.MovedPages))
@@ -247,13 +256,41 @@ internal sealed class Twin
         var from = _world.Next(page.Count);
         for (var n = 0; n < page.Count; n++)
         {
-            if (!_records.Change(page[(from + n) % page.Count], now))
+            if (!MoveUp(page[(from + n) % page.Count], now))
                 continue;
 
             _records.Strike(next);
             _movedPages++;
             return;
         }
+    }
+
+    /// <summary>
+    /// Changes a record at once. It leaves its place, so whoever reads a window by number and has it behind them skips the
+    /// record they would have read next. That one is struck by it; if it had been struck before, nothing changes.
+    /// </summary>
+    private bool MoveUp(TwinRecord record, DateTimeOffset at)
+    {
+        var skipped = new List<TwinRecord>();
+        foreach (var ((from, to), read) in _reading)
+        {
+            if (record.ChangedAt < from || record.ChangedAt >= to)
+                continue;
+
+            if (_records.Find(from, to, read, 1, _clock.GetUtcNow()) is not [var next] || record.ChangedAt >= next.ChangedAt)
+                continue;
+
+            if (_records.IsStruck(next))
+                return false;
+
+            skipped.Add(next);
+        }
+
+        if (!_records.Change(record, at))
+            return false;
+
+        skipped.ForEach(next => _records.Strike(next));
+        return true;
     }
 
     /// <summary>
@@ -268,7 +305,9 @@ internal sealed class Twin
             return;
 
         _records.AddLate(made, now + margin);
-        _lateChanges += _records.ChangeLate(made, now + margin, _world) ? 2 : 1;
+
+        // Of a record no window being read has: its old place empties only when the change shows, under whoever reads then.
+        _lateChanges += _records.ChangeLate(made, now + margin, made - _settings.Overlap - 2 * _settings.Every, _world) ? 2 : 1;
     }
 
     private JsonNode Written(TwinRecord record)
@@ -282,7 +321,7 @@ internal sealed class Twin
     /// <summary>Lets the records change as they did since the last look: one new record and one change at each step.</summary>
     private void LiveUntil(DateTimeOffset now)
     {
-        // A client that is between two pages meets the hazard meant for it and no other, or a record could be struck twice.
+        // A client that is between two pages meets the hazard meant for it and no other.
         if (now < _standsUntil)
             return;
 
@@ -291,7 +330,8 @@ internal sealed class Twin
             // What waited for a client happens after the last answer, which did not show it.
             var at = _nextStep > _answered ? _nextStep : _answered;
             _records.Add(at);
-            _records.ChangeAny(at, _world);
+            if (_records.Any(_world) is { } record)
+                MoveUp(record, at);
         }
     }
 
