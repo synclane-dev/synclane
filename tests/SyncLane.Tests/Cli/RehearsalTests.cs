@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Npgsql;
 using SyncLane.Cli;
 using SyncLane.Cli.Commands;
@@ -156,6 +157,9 @@ public sealed class RehearsalTests : IDisposable
     [InlineData("page", true)]
     [InlineData("offset", true)]
     [InlineData("cursor", false)]
+    [InlineData("last record", false)]
+    [InlineData("next URL", false)]
+    [InlineData("Link header", false)]
     public async Task The_twin_moves_pages_under_its_reader_and_a_later_window_makes_up_for_it(string paging, bool skips)
     {
         var recipe = Recipe(paging);
@@ -199,16 +203,45 @@ public sealed class RehearsalTests : IDisposable
         Assert.True(missed.Count == 0, $"{missed.Count} of {due.Count} missed, such as {missed.FirstOrDefault()}");
     }
 
-    [Theory(Timeout = 60_000)]
-    [InlineData("""{ "type": "nextUrl", "from": "$.next" }""", "URL")]
-    [InlineData("""{ "type": "cursor", "param": "after", "fromLastRecord": "id", "hasMore": "$.more" }""", "last record")]
-    public async Task A_recipe_the_twin_cannot_stand_in_for_is_refused_with_the_reason(string pagination, string reason)
+    [Fact(Timeout = 60_000)]
+    public async Task A_recipe_the_twin_cannot_stand_in_for_is_refused_with_the_reason()
     {
-        var exit = await Rehearse(Json(pagination), new RehearseCommand.Asked(), server: "Host=unused");
+        var exit = await Rehearse(Json(Paging("page")).Replace("\"lateBy\": 0", "\"format\": \"date\""), new RehearseCommand.Asked(), server: "Host=unused");
 
         Assert.Equal(1, exit);
         Assert.Contains("SL6022", _error.ToString());
-        Assert.Contains(reason, _error.ToString());
+        Assert.Contains("dates without a time", _error.ToString());
+    }
+
+    [Theory(Timeout = 60_000)]
+    [InlineData("--overlap")]
+    [InlineData("--slice")]
+    public async Task An_option_for_a_window_is_refused_when_the_recipe_has_none(string option)
+    {
+        var asked = option == "--slice" ? new RehearseCommand.Asked(Slice: "1d") : new RehearseCommand.Asked(Overlap: "10m");
+
+        Assert.Equal(1, await Rehearse(Without(Json(Paging("page")), "since", "until"), asked, server: "Host=unused"));
+        Assert.Contains("SL6025", _error.ToString());
+        Assert.Contains(option, _error.ToString());
+    }
+
+    /// <summary>A recipe can write its window anywhere, and a host can come from the owner. The twin answers for all of them.</summary>
+    [Theory]
+    [InlineData("""{ "url": "https://api.example.com/items/{{window.start}}/{{ window.end }}" }""", true, true)]
+    [InlineData("""{ "method": "POST", "url": "https://api.example.com/items", "body": { "filter": "changed ge {{window.start}}" } }""", true, false)]
+    [InlineData("""{ "url": "https://{{owner.region}}/items", "hosts": ["*.example.com"] }""", false, false)]
+    public void The_twin_is_told_the_window_wherever_the_recipe_writes_it(string request, bool start, bool end)
+    {
+        var parsed = HttpRecipe.Parse($$"""{ "name": "example-shop/items", "request": {{request}} }""");
+        Assert.True(parsed.Succeeded, string.Join(" ", parsed.Errors));
+
+        var rehearsed = Twin.Rehearsed(parsed.Value!);
+
+        Assert.True(rehearsed.Validate().Succeeded, string.Join(" ", rehearsed.Validate().Errors));
+        Assert.Equal(new RecipeWindow(start, end), RecipeWindow.Of(parsed.Value!));
+        Assert.Equal((start ? 1 : 0) + (end ? 1 : 0), rehearsed.Request.Headers.Count);
+        Assert.StartsWith("https://api.example.com/items", rehearsed.Request.Url);
+        Assert.Null(rehearsed.Request.Hosts);
     }
 
     [Theory(Timeout = 60_000)]
@@ -270,10 +303,38 @@ public sealed class RehearsalTests : IDisposable
         Assert.Equal(before, await DatabasesAsync());
     }
 
+    [PostgresTheory]
+    [InlineData("Link header", true)]
+    [InlineData("last record", true)]
+    [InlineData("page", false)]
+    public async Task Right_settings_lose_nothing_with_a_window_that_has_no_end_or_none_at_all(string paging, bool hasStart)
+    {
+        var json = hasStart ? Without(Json(Paging(paging), lateBy: 60), "until") : Without(Json(Paging(paging)), "since", "until");
+        var settings = hasStart ? Settings() : Settings() with { Overlap = TimeSpan.Zero, HasWindow = false };
+
+        var end = await LiveJsonAsync(json, settings);
+
+        Assert.True(end.IsClean, $"{end}");
+        Assert.True(end.Hazards is { MovedPages: > 40, StalePages: 6, Kills: 24, DatabaseOutages: 4, Deploys: 12 }, $"{end}");
+    }
+
+    /// <summary>History is read once. By page number and without an end it is read forwards, and no setting makes up for what moves.</summary>
+    [PostgresFact]
+    public async Task A_loss_that_only_the_recipe_can_mend_is_not_blamed_on_a_setting_or_on_SyncLane()
+    {
+        var exit = await Rehearse(Without(Json(Paging("page"), lateBy: 60), "until"), new RehearseCommand.Asked(Windows: 96), PostgresTest.ListenConnectionString);
+
+        var said = _out.ToString();
+        Assert.Equal(1, exit);
+        Assert.True(said.Contains("Send {{window.end}} too", StringComparison.Ordinal), $"{said}{_error}");
+        Assert.DoesNotContain("Please report it", said);
+    }
+
     /// <summary>One lost record is luck, and the next rehearsal may not have it. So each wrong setting must lose many, every time.</summary>
     [PostgresTheory]
     [InlineData("an overlap shorter than every, with numbered pages")]
     [InlineData("an overlap shorter than the delay of changes")]
+    [InlineData("the same, with a next URL and no end")]
     [InlineData("no version")]
     public async Task A_wrong_setting_is_found_by_more_than_luck(string wrong)
     {
@@ -281,6 +342,7 @@ public sealed class RehearsalTests : IDisposable
         {
             "no version" => LiveAsync("page", Settings() with { VersionedBy = null }),
             "an overlap shorter than every, with numbered pages" => LiveAsync("page", Settings() with { Overlap = TimeSpan.FromMinutes(10) }),
+            "the same, with a next URL and no end" => LiveJsonAsync(Without(Json(Paging("next URL"), lateBy: 60), "until"), Settings() with { Overlap = TimeSpan.Zero }),
             _ => LiveAsync("cursor", Settings() with { Overlap = TimeSpan.Zero })
         });
 
@@ -350,18 +412,20 @@ public sealed class RehearsalTests : IDisposable
         var asked = Settings() with { Overlap = TimeSpan.Zero };
         var report = new RehearsalReport(Recipe("page"), asked, _out);
 
-        report.Fix(Settings(), [new WorldEnd(100, 0, 0, 0, 0, new Hazards(), []), new WorldEnd(100, 0, Lost: 3, 0, 0, new Hazards(), [])]);
+        report.Fix(Trouble.MovedPages, Settings(), [new WorldEnd(100, 0, 0, 0, 0, new Hazards(), []), new WorldEnd(100, 0, Lost: 3, 0, 0, new Hazards(), [])]);
 
         Assert.Contains("None is known. overlap 15m instead of 0s was tried and is not enough: 3 lost.", _out.ToString());
         Assert.DoesNotContain("Use ", _out.ToString());
     }
 
     /// <summary>On the server itself: a pooler does not know a database created a moment ago.</summary>
-    private async Task<WorldEnd> LiveAsync(string paging, RehearsalSettings settings)
+    private Task<WorldEnd> LiveAsync(string paging, RehearsalSettings settings) => LiveJsonAsync(Json(Paging(paging), lateBy: 60), settings);
+
+    private async Task<WorldEnd> LiveJsonAsync(string json, RehearsalSettings settings)
     {
         var host = Host(null);
         await using var database = await RehearsalDatabase.CreateAsync(PostgresTest.ListenConnectionString!, host, CancellationToken.None);
-        var recipe = Twin.Rehearsed(HttpRecipe.Parse(Json(Paging(paging), lateBy: 60)).Value!);
+        var recipe = Twin.Rehearsed(HttpRecipe.Parse(json).Value!);
         var lived = await new RehearsedWorld(recipe, settings, new OneOwner([]), database.Connection, seed: 1).LiveAsync(CancellationToken.None);
         Assert.True(lived.Succeeded, string.Join(" ", lived.Errors));
         return lived.Value!;
@@ -375,32 +439,43 @@ public sealed class RehearsalTests : IDisposable
     {
         var paging = recipe.Pagination!;
         var records = new List<(string Id, int Version)>();
-        var place = paging.Type == PaginationType.Cursor ? null : paging.Type == PaginationType.Page ? "1" : "0";
+        const string First = "https://api.example.com/items";
+        var url = paging.Type switch
+        {
+            PaginationType.Page => $"{First}?{paging.Param}=1",
+            PaginationType.Offset => $"{First}?{paging.Param}=0",
+            _ => First
+        };
 
         // Sequential: each page says where the next one is.
         while (true)
         {
-            var url = $"https://api.example.com/items?since={Uri.EscapeDataString(Start.AddDays(-9).ToString("O"))}&until={Uri.EscapeDataString(until.ToString("O"))}"
-                + (place is null ? "" : $"&{paging.Param}={place}");
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            foreach (var (name, value) in recipe.Request.Headers)
+                request.Headers.Add(name, (value == "{{window.start}}" ? Start.AddDays(-9) : until).ToString("O"));
+
             var (response, _) = await twin.AnswerAsync(request, CancellationToken.None);
             if (response.StatusCode != HttpStatusCode.OK)
                 continue;
 
             using var answer = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
             var page = answer.RootElement.GetProperty("data").GetProperty("items").EnumerateArray()
-                .Select(item => (item.GetProperty("id").GetString()!, item.GetProperty(Twin.VersionField).GetInt32())).ToList();
+                .Select(item => (Id: item.GetProperty("id").GetString()!, Version: item.GetProperty(Twin.VersionField).GetInt32())).ToList();
             records.AddRange(page);
-            place = paging.Type switch
+            var next = paging switch
             {
-                PaginationType.Cursor => answer.RootElement.GetProperty("next").GetString(),
+                { Type: PaginationType.LinkHeader } => response.Headers.TryGetValues("Link", out var links) ? links.Single().Split('<', '>')[1] : null,
+                { Type: PaginationType.NextUrl } => answer.RootElement.GetProperty("next").GetString(),
+                { Type: PaginationType.Cursor, From: not null } => answer.RootElement.GetProperty("next").GetString() is { } cursor ? $"{First}?{paging.Param}={cursor}" : null,
                 _ when page.Count == 0 => null,
-                PaginationType.Page => $"{int.Parse(place!) + 1}",
-                _ => $"{int.Parse(place!) + page.Count}"
+                { FromLastRecord: not null } => $"{First}?{paging.Param}={page[^1].Id}",
+                { Type: PaginationType.Page } => $"{First}?{paging.Param}={int.Parse(url.Split('=')[1]) + 1}",
+                _ => $"{First}?{paging.Param}={int.Parse(url.Split('=')[1]) + page.Count}"
             };
-            if (place is null)
+            if (next is null)
                 return records;
 
+            url = next;
             if (betweenPages is not null)
                 await betweenPages();
         }
@@ -433,8 +508,21 @@ public sealed class RehearsalTests : IDisposable
     {
         "page" => """{ "type": "page", "param": "page", "size": 100, "sizeParam": "limit" }""",
         "offset" => """{ "type": "offset", "param": "offset", "size": 100, "sizeParam": "limit" }""",
+        "last record" => """{ "type": "cursor", "param": "after", "fromLastRecord": "id" }""",
+        "next URL" => """{ "type": "nextUrl", "from": "$.next" }""",
+        "Link header" => """{ "type": "linkHeader" }""",
         _ => """{ "type": "cursor", "param": "after", "from": "$.next" }"""
     };
+
+    /// <summary>The recipe without these query parameters.</summary>
+    private static string Without(string json, params string[] parameters)
+    {
+        var recipe = JsonNode.Parse(json)!;
+        foreach (var parameter in parameters)
+            recipe["request"]!["query"]!.AsObject().Remove(parameter);
+
+        return recipe.ToJsonString();
+    }
 
     private static string Json(string pagination, int lateBy = 0) =>
         $$$"""

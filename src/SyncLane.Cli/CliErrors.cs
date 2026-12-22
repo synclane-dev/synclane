@@ -128,12 +128,16 @@ internal static class CliErrors
 
     public static SyncError NotRehearsable(string recipe, string reason) => new(
         CliErrorCodes.NotRehearsable, SyncErrorKind.Validation,
-        $"Recipe '{recipe}' cannot be rehearsed yet: {reason}. A rehearsal takes recipes with a time window in the query that page by number, by offset or by a cursor in the answer. " +
+        $"Recipe '{recipe}' cannot be rehearsed: {reason}. Whether such a window includes its last day differs from one API to the next, and a recipe does not say. " +
         "'synclane test' runs every recipe.");
 
     public static SyncError LengthInvalid(string option, string text) => new(
         CliErrorCodes.RehearsalOptionInvalid, SyncErrorKind.Validation,
         $"{option} is '{text}', which is not a length of time. Give a number and a unit, such as 90s, 15m, 1h or 7d.");
+
+    public static SyncError OptionNeedsWindow(string option, string recipe) => new(
+        CliErrorCodes.RehearsalOptionUnused, SyncErrorKind.Validation,
+        $"{option} is for a recipe with a time window, and '{recipe}' has none: each run reads the whole list. Leave {option} out, or write {{{{window.start}}}} into the request if the API can list what changed since a time.");
 
     public static SyncError PathInvalid(string option, string text) => new(
         CliErrorCodes.RehearsalOptionInvalid, SyncErrorKind.Validation,

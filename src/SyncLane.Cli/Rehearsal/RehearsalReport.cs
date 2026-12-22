@@ -12,7 +12,7 @@ internal sealed class RehearsalReport(HttpRecipe recipe, RehearsalSettings setti
     public void Start(int worlds)
     {
         output.WriteLine(
-            $"Rehearsing {recipe.Name}: every {Length(settings.Every)}, overlap {Length(settings.Overlap)}, {Length(settings.Period)} on its own clock, in {worlds} worlds. " +
+            $"Rehearsing {recipe.Name}: every {Length(settings.Every)}, {(settings.HasWindow ? $"overlap {Length(settings.Overlap)}" : "the whole list each time")}, {Length(settings.Period)} on its own clock, in {worlds} worlds. " +
             "No request goes to the real API.");
         output.WriteLine();
     }
@@ -68,14 +68,26 @@ internal sealed class RehearsalReport(HttpRecipe recipe, RehearsalSettings setti
     }
 
     /// <summary>A setting is named as the fix only when it was tried and nothing was lost with it.</summary>
-    public void Fix(RehearsalSettings? remedy, IReadOnlyList<WorldEnd> tried)
+    public void Fix(Trouble causes, RehearsalSettings? remedy, IReadOnlyList<WorldEnd> tried)
     {
         if (remedy is null || !tried[^1].IsClean)
         {
             output.WriteLine(remedy is null
                 ? "Fix      None is known: these are the settings SyncLane recommends for this recipe."
                 : $"Fix      None is known. {Changed(remedy)} was tried and is not enough: {Outcome(tried[^1])}.");
-            output.WriteLine("         That points at SyncLane or at the rehearsal itself, not at your recipe. Please report it with the lines above.");
+            if (causes.HasFlag(Trouble.MovedPages) && Diagnosis.ReadsHistoryForward(recipe))
+            {
+                output.WriteLine("         No setting can: each slice of history is read once, by page number, from the first page to the last, and what moves meanwhile is skipped.");
+                output.WriteLine(recipe.Pagination!.Order == PageOrder.Forward
+                    ? "         Leave \"order\": \"forward\" out of the recipe if the API allows it. SyncLane then reads history from the last page to the first, which skips nothing."
+                    : "         Send {{window.end}} too if the API takes an end. SyncLane then reads history from the last page to the first, which skips nothing.");
+                output.WriteLine("         If the API can page by a cursor, that is right as well.");
+            }
+            else
+            {
+                output.WriteLine("         That points at SyncLane or at the rehearsal itself, not at your recipe. Please report it with the lines above.");
+            }
+
             output.WriteLine();
             return;
         }
@@ -91,7 +103,9 @@ internal sealed class RehearsalReport(HttpRecipe recipe, RehearsalSettings setti
     /// <summary>The arguments of the registration, as code: exactly what was rehearsed.</summary>
     public void Settings(string title, RehearsalSettings used)
     {
-        output.WriteLine($"{title,-8} .Windowed<HttpRecipeHandler>(..., slice: {Code(used.Slice)}, every: {Code(used.Every)}, overlap: {Code(used.Overlap)})");
+        output.WriteLine(used.HasWindow
+            ? $"{title,-8} .Windowed<HttpRecipeHandler>(..., slice: {Code(used.Slice)}, every: {Code(used.Every)}, overlap: {Code(used.Overlap)})"
+            : $"{title,-8} .Snapshot<HttpRecipeHandler>(..., every: {Code(used.Every)})");
         var identity = (used.KeyedBy == RehearsalSettings.DefaultKey ? "" : $".KeyedBy(\"{used.KeyedBy}\")") + (used.VersionedBy is { } version ? $".VersionedBy(\"{version}\")" : "");
         if (identity.Length > 0)
             output.WriteLine($"         .WriteToPostgres(..., table => table{identity})");
@@ -123,6 +137,15 @@ internal sealed class RehearsalReport(HttpRecipe recipe, RehearsalSettings setti
             ? $"Assumed  Changes can show up in the list up to {lateBy} s late, as window.lateBy says."
             : "Assumed  Changes show up in the list at once. If the API's documentation says otherwise, add window.lateBy.");
         output.WriteLine("         The list is sorted by when a record changed, oldest first.");
+        if (!settings.HasWindow)
+            output.WriteLine("         Each run reads the whole list, so what one run misses the next one has.");
+
+        if (recipe.Pagination?.Type is PaginationType.NextUrl or PaginationType.LinkHeader)
+            output.WriteLine("         The next page's URL marks a place in the list. If yours holds a page number, such as page=2, records can be skipped: write the recipe with type page.");
+
+        if (recipe.Pagination?.FromLastRecord is { } property)
+            output.WriteLine($"         A page after a record's {property} goes on from where that record was, even if it changed since.");
+
         output.WriteLine($"         Records have their key at {settings.KeyedBy}{(settings.VersionedBy is { } version ? $" and the time of their change at {version}" : "")}.");
         output.WriteLine("Not here Whether the real API works as the recipe says: 'synclane test' asks it. Credentials, deleted records and several accounts.");
     }
@@ -135,7 +158,7 @@ internal sealed class RehearsalReport(HttpRecipe recipe, RehearsalSettings setti
         [
             (Name(Trouble.MovedPages), hazards.MovedPages, recipe.Pagination is null ? "the recipe reads one page" : NoPage),
             (Name(Trouble.LateChanges), hazards.LateChanges,
-                recipe.Window?.LateBy is > 0 ? "every window was read later than window.lateBy after its end" : "the recipe states no window.lateBy"),
+                !settings.HasWindow ? "each run reads the whole list again, so the next one has such a change" : recipe.Window?.LateBy is > 0 ? "every window was read later than window.lateBy after its end" : "the recipe states no window.lateBy"),
             (Name(Trouble.StalePages), hazards.StalePages, NoPage),
             ("processes killed with a page in hand", hazards.Kills, NoPage),
             ("database outages with a page in hand", hazards.DatabaseOutages, NoPage)
