@@ -98,9 +98,11 @@ public sealed class RehearsalTests : IDisposable
         await StandsUntil(() => server.GetStream().WriteAsync(ready).AsTask());
 
         // Two questions in one go want two answers, however the bytes are cut up.
-        await process.GetStream().WriteAsync((byte[])[.. query, .. query]);
+        byte[] twoQueries = [.. query, .. query];
+        byte[] oneAnswerAndAHalf = [.. ready, .. ready[..3]];
+        await process.GetStream().WriteAsync(twoQueries);
         await server.GetStream().ReadExactlyAsync(new byte[opening.Length + 2 * query.Length]);
-        await server.GetStream().WriteAsync((byte[])[.. ready, .. ready[..3]]);
+        await server.GetStream().WriteAsync(oneAnswerAndAHalf);
         await StandsUntil(() => server.GetStream().WriteAsync(ready.AsMemory(3)).AsTask());
 
         // Cut in the middle of a question, time stands until the process has noticed: a cut it missed would look like days of silence.
@@ -354,7 +356,8 @@ public sealed class RehearsalTests : IDisposable
         {
             var url = $"https://api.example.com/items?since={Uri.EscapeDataString(Start.AddDays(-9).ToString("O"))}&until={Uri.EscapeDataString(until.ToString("O"))}"
                 + (place is null ? "" : $"&{paging.Param}={place}");
-            var (response, _) = await twin.AnswerAsync(new HttpRequestMessage(HttpMethod.Get, url), CancellationToken.None);
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            var (response, _) = await twin.AnswerAsync(request, CancellationToken.None);
             if (response.StatusCode != HttpStatusCode.OK)
                 continue;
 
@@ -382,7 +385,7 @@ public sealed class RehearsalTests : IDisposable
 
     private async Task<int> Rehearse(string recipe, RehearseCommand.Asked asked, string? server)
     {
-        await File.WriteAllTextAsync(Path.Combine(_folder.FullName, "items.jsonc"), recipe);
+        await File.WriteAllTextAsync(Path.Join(_folder.FullName, "items.jsonc"), recipe);
         return await RehearseCommand.RunAsync("items.jsonc", asked, Host(server), CancellationToken.None);
     }
 
