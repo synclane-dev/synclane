@@ -2,7 +2,7 @@
 
 # synclane
 
-Turns a curl that works into a SyncLane recipe, and tests the recipe without a database.
+Turns a curl that works into a SyncLane recipe, tests the recipe without a database, and rehearses a year's worth of faults with it before it goes live.
 
 ```bash
 dotnet tool install --global SyncLane.Cli
@@ -40,9 +40,23 @@ It never prints record values, cursors or credentials. It exits with 1 when the 
 
 Credentials come from environment variables such as `SYNCLANE_EXAMPLE_SHOP_TOKEN`, or from a prompt that does not echo.
 
+## Rehearsing a recipe
+
+```bash
+export SYNCLANE_REHEARSAL_DB="Host=localhost;Username=postgres"
+synclane rehearse orders.jsonc --every 15m
+```
+
+`rehearse` runs the recipe with the real engine against a local twin of its API, on a clock that jumps, while records change under the reader, processes die and the API and the database go away. In about a minute it says:
+- whether a record was lost or left old;
+- why, if one was;
+- which setting or change to the recipe keeps it. A setting is named only after it was tried.
+
+It sends nothing to the real API and asks for no credential. It needs a PostgreSQL on which it may create databases; it drops them afterwards. It exits with 1 when a record was lost, so it can run in CI. How to read its report, and what passing does not say: [docs/recipes.md](https://github.com/synclane-dev/synclane/blob/main/docs/recipes.md#rehearsing-before-you-go-live).
+
 ## With an AI assistant
 
-`synclane mcp` serves `init`, `test` and a recipe check to an AI assistant over the Model Context Protocol, with the recipe guide, the JSON Schema and the error catalog. Add it to the assistant's MCP settings:
+`synclane mcp` serves `init`, `test`, `rehearse` and a recipe check to an AI assistant over the Model Context Protocol, with the recipe guide, the JSON Schema and the error catalog. Add it to the assistant's MCP settings:
 
 ```json
 { "mcpServers": { "synclane": { "command": "synclane", "args": ["mcp"] } } }
@@ -50,7 +64,7 @@ Credentials come from environment variables such as `SYNCLANE_EXAMPLE_SHOP_TOKEN
 
 With the .NET 10 SDK it runs without installing anything, as `"command": "dnx", "args": ["SyncLane.Cli", "--yes", "mcp"]`. It is listed in the MCP Registry as `io.github.synclane-dev/synclane`, and the "MCP Server" tab of this page gives the settings for VS Code and Visual Studio.
 
-It runs on your machine with your own assistant: no AI service is called and no port is opened. The tools work only in the folder the server starts in (or `--folder`), and return what the commands print: structure, never data or credentials. Write a token as `$NAME` in the curl and set the variable in the server's environment, so it never enters the conversation. Setup for several assistants: [docs/ai.md](https://github.com/synclane-dev/synclane/blob/main/docs/ai.md).
+It runs on your machine with your own assistant: no AI service is called and no port is opened, except on the loopback address while a rehearsal runs. The tools work only in the folder the server starts in (or `--folder`), and return what the commands print: structure, never data or credentials. Write a token as `$NAME` in the curl and set the variable in the server's environment, so it never enters the conversation. Setup for several assistants: [docs/ai.md](https://github.com/synclane-dev/synclane/blob/main/docs/ai.md).
 
 With `--server https://app.example.com/synclane` it also reads the monitor of a running application and answers "is something wrong?" (`synclane_status`), "why is this customer's data old?" (`synclane_owner`), "which jobs fail?" (`synclane_jobs`) and "what changed?" (`synclane_activity`). It sends only `GET`, takes its token from `SYNCLANE_SERVER_BEARER`, and leaves out error texts and owners' names unless `--include text` or `--include names` adds them. See [Asking about a running application](https://github.com/synclane-dev/synclane/blob/main/docs/ai.md#asking-about-a-running-application).
 

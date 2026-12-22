@@ -33,6 +33,7 @@
     "Never rename a queue, job type or owner key that already runs: a new name loads the history again.",
     "Draw a token from the same rate budget everywhere an API is called, the web process included.",
     "Expected failures come back as a failed SyncResult with an SL code; read Errors instead of catching exceptions.",
-    "Use synclane init to write a recipe from a curl that works, and synclane test to run it for two pages without a database."
+    "Use synclane init to write a recipe from a curl that works, and synclane test to run it for two pages without a database.",
+    "Before a recipe goes live, run synclane rehearse with the every, overlap and slice it is declared with, and change what its report names until it passes; it needs SYNCLANE_REHEARSAL_DB, a PostgreSQL on which it may create databases."
   ]
 }

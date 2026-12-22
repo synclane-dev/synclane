@@ -299,14 +299,16 @@ builder.Services.AddSyncLane(builder.Configuration.GetSection("SyncLane"), lane 
 
 - A new queue's name starts with the application's name, so it cannot meet another application's on the schema. A queue that already runs keeps its name.
 - `Windowed`: history in slices back to `horizon`, newest first, then one job per `every` from where the data ends.
-- `overlap`: each recurring window starts this much before the last one ended. It catches records that appear late with an older date, so set it to at least the delay the API's documentation states (a recipe with `window.lateBy` logs a warning at start-up when it is shorter), and, when the API pages by number or offset, records that were skipped because others changed while the window was read: a record that leaves its place moves every later one up, and the next page starts a record late. For such an API, set `overlap` to at least `every`, so each record is read by two windows, even after a window that started late and so covered more than a period; a recipe that pages by number over windows with less logs a warning at start-up that says so. History needs no overlap: a recipe reads what is read only once from the last page to the first, which skips nothing. Set `"order": "forward"` in its `pagination` only in the cases [Pagination](recipes.md#pagination) names.
+- `overlap`: each recurring window starts this much before the last one ended. It catches records that appear late with an older date, so set it to at least the delay the API's documentation states (a recipe with `window.lateBy` logs a warning at start-up when it is shorter), and, when the API pages by number or offset, records that were skipped because others changed while the window was read: a record that leaves its place moves every later one up, and the next page starts a record late. For such an API, set `overlap` to at least `every`, so each record is read by two windows, even after a window that started late and so covered more than a period; a recipe that pages by number over windows with less logs a warning at start-up that says so. History needs no overlap: a recipe that sends `{{window.end}}` reads what is read only once from the last page to the first, which skips nothing. Set `"order": "forward"` in its `pagination` only in the cases [Pagination](recipes.md#pagination) names.
 - `Snapshot`: one job that reads everything, then one per `every`.
 - `Handle`: never planned; runs only when enqueued.
 - Each job type is a handler ([step 4a](#step-4a-a-handler)) or a recipe ([step 4b](#step-4b-a-recipe)), never both. A recipe's job type is declared with `HttpRecipeHandler` and has the recipe's name: `.Windowed<HttpRecipeHandler>("orders", ...)` for `http.Recipe("orders", ...)`.
 - Types run in the order they are declared, within a priority.
 - Declare the same budgets in every process that calls the API, the web process included.
 
-**Done when** the application starts, the log shows no `SL1xxx` error, the schema `synclane` exists with its tables, and `synclane.jobs` has rows for the owners from step 3.
+**With a recipe, rehearse these settings before they run.** `synclane rehearse Sync/Recipes/orders.jsonc --every 15m --overlap 10m --slice 7d` puts the recipe and the numbers above through a year's worth of faults against a twin of the API, and says whether a record would be lost, why, and which setting or change to the recipe keeps it. It needs `SYNCLANE_REHEARSAL_DB`, a PostgreSQL on which it may create databases, such as a local one, never the project's own. Add `--keyed-by` and `--versioned-by` when `WriteToPostgres` has other paths than `$.id` and `$.updated_at`, and `--versioned-by none` when it has no version. Use the settings it prints; when it names a change to the recipe, make it and rehearse again. See [Rehearsing before you go live](recipes.md#rehearsing-before-you-go-live).
+
+**Done when** `synclane rehearse` passes for each recipe with the settings in the code, the application starts, the log shows no `SL1xxx` error, the schema `synclane` exists with its tables, and `synclane.jobs` has rows for the owners from step 3.
 
 ### Step 6. Split the roles, if you chose to
 
@@ -601,6 +603,7 @@ The gates of [section 5](#5-prove-it), shorter: the project's tests pass unchang
 | `overlap` shorter than the delay the API's documentation states for changes to show up | A change that appears after its window was read is never read, unless it changes again. Nothing fails; the record stays old. | `overlap` at least the delay, and the delay in the recipe's `window.lateBy`. |
 | `overlap` shorter than `every` on an API that pages by number or offset | A record that changes while a window is read moves the later ones up, and one is skipped for good. Nothing fails. | `overlap` at least `every`. |
 | A recipe that pages by number or offset and sends `{{window.start}}` without `{{window.end}}` | History is read once, from the first page to the last: a record that changes meanwhile hides another for good. Every slice also reads everything up to the present. A warning at start-up says so. | Send `{{window.end}}` when the API takes an end; otherwise page by [`changeTime`](recipes.md#paging-by-change-time) when the list can be sorted by when records changed, oldest first, or by a cursor if it has one. |
+| Going live because `synclane test` passed | It shows that the API answers as the recipe says, not that records survive changes, outages and restarts in the months after. | `synclane rehearse` with the settings in the code ([step 5](#step-5-declare-the-queue)). |
 | A slice that takes hours for the biggest owner | A failure late in the slice repeats most of it. | A slice that finishes in minutes at the API's rate. |
 | Looping over all pages in one handler call | Nothing is saved until the end; a crash starts over. | Return after one page. |
 | A budget declared only in the worker | The web process's calls do not count against the limit. | The same `AddBudget` in every process that calls the API. |
@@ -631,6 +634,7 @@ The gates of [section 5](#5-prove-it), shorter: the project's tests pass unchang
 - [ ] Owner keys are stable; owners that share a limit share a lane and a budget key.
 - [ ] Every write is an upsert; a page run twice changes nothing.
 - [ ] `overlap` covers the delay the API's documentation states for changes to show up, and the recipe says it in `window.lateBy`.
+- [ ] Every recipe passed `synclane rehearse` with the settings it is declared with.
 - [ ] Each handler returns after one page, uses the job's window and cursor, and throws the right exception for `429` and revoked access.
 - [ ] Budgets are declared in every process that calls the API.
 - [ ] No credential in code, recipes, configuration files, tests or cursors.

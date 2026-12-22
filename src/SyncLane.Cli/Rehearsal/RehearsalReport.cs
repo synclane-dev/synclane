@@ -12,7 +12,7 @@ internal sealed class RehearsalReport(HttpRecipe recipe, RehearsalSettings setti
     public void Start(int worlds)
     {
         output.WriteLine(
-            $"Rehearsing {recipe.Name}: every {Length(settings.Every)}, {(settings.HasWindow ? $"overlap {Length(settings.Overlap)}" : "the whole list each time")}, {Length(settings.Period)} on its own clock, in {worlds} worlds. " +
+            $"Rehearsing {recipe.Name}: every {Length(settings.Every)}, {(settings.HasWindow ? $"overlap {Length(settings.Overlap)}" : "the whole list each time")}, {Length(settings.Period)} on its own clock, in {Worlds(worlds)}. " +
             "No request goes to the real API.");
         output.WriteLine();
     }
@@ -92,7 +92,7 @@ internal sealed class RehearsalReport(HttpRecipe recipe, RehearsalSettings setti
             return;
         }
 
-        output.WriteLine($"Fix      {Changed(remedy)}. Tried in {tried.Count} worlds: nothing was lost or left old.");
+        output.WriteLine($"Fix      {Changed(remedy)}. Tried in {Worlds(tried.Count)}: nothing was lost or left old.");
         if (settings.VersionedBy is null && remedy.VersionedBy is { } version)
             output.WriteLine($"         Name the field in which your records carry the time of their change, or a number that grows with it; {version} is only what the twin calls it.");
 
@@ -164,6 +164,8 @@ internal sealed class RehearsalReport(HttpRecipe recipe, RehearsalSettings setti
             ("database outages with a page in hand", hazards.DatabaseOutages, NoPage)
         ];
     }
+
+    private static string Worlds(int count) => count == 1 ? "1 world" : $"{count} worlds";
 
     private static string Name(Trouble trouble) => trouble switch
     {

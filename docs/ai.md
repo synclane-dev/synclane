@@ -5,9 +5,9 @@ An AI assistant can write a recipe for you, and it can tell you [what a running 
 An AI assistant can write a recipe for you from a curl that works. SyncLane gives it two things:
 
 - **[`llms.txt`](../llms.txt)**, at the root of the repository: a short summary and links to the recipe guide, the JSON Schema and the error catalog, in the format assistants read. Point any assistant at it, or at [`llms-full.txt`](../llms-full.txt), every page it links to in one file. Assistants that read documentation through [Context7](https://context7.com/) find the same pages as "SyncLane for .NET".
-- **`synclane mcp`**: the `synclane` command as tools the assistant can call, over the [Model Context Protocol](https://modelcontextprotocol.io/). The assistant drafts a recipe from your curl, checks it, and runs it for two pages, then fixes what the results say.
+- **`synclane mcp`**: the `synclane` command as tools the assistant can call, over the [Model Context Protocol](https://modelcontextprotocol.io/). The assistant drafts a recipe from your curl, checks it, runs it for two pages, and [rehearses](#rehearsing-the-recipe) it, then fixes what the results say.
 
-The assistant runs where it already runs, with your own account. SyncLane calls no AI service, needs no key of ours and opens no port: the assistant starts `synclane mcp` on your machine and talks to it over standard input and output.
+The assistant runs where it already runs, with your own account. SyncLane calls no AI service, needs no key of ours and opens no port, except on your machine's own loopback address while a rehearsal runs: the assistant starts `synclane mcp` on your machine and talks to it over standard input and output.
 
 ## Setting it up
 
@@ -66,9 +66,24 @@ The tools read and write recipes only in the folder the assistant starts the ser
 | `synclane_init` | `synclane init`: sends your curl once, writes a draft with a comment beside every guess, and returns it. | Yes, once, to the URL in the curl |
 | `synclane_check` | Reads a recipe file and names every problem with how to fix it. | No |
 | `synclane_test` | `synclane test`: runs the recipe for two pages without a database and reports the records' fields, whether the key is unique and whether paging works. A recipe that uses the owner's values (`{{owner.region}}`) takes them in `values`. | Yes, to the recipe's URL |
+| `synclane_rehearse` | `synclane rehearse`: runs the recipe through a year's worth of faults and says whether a record was lost, why, and what keeps it. | Only to the PostgreSQL you name |
 | `synclane_explain_error` | What a code such as `SL5106` means and how to fix it. | No |
 
 The tools run the same code as the commands, so they return what the commands print and nothing more: field names, counts and comments, never a record, a cursor, a URL's key or a credential. Most assistants ask you before they call a tool that reaches the network.
+
+## Rehearsing the recipe
+
+A recipe that reads two pages can still lose records in production, and an assistant cannot see that by reading it. `synclane_rehearse` [lives the recipe through a year's worth of faults](recipes.md#rehearsing-before-you-go-live) against a twin of the API and reports what was lost. The assistant changes what the report names and rehearses again until it passes; the verdict is SyncLane's, not the assistant's.
+
+It needs a PostgreSQL on which it may create databases, such as a local one. Name it in the server's environment, never in the conversation:
+
+```json
+"env": { "SYNCLANE_REHEARSAL_DB": "Host=localhost;Port=5433;Username=postgres" }
+```
+
+The tools that send requests cannot read that variable, so a curl in the conversation cannot carry it anywhere. Without it the other tools work as before.
+
+The tool lives one world, in 10 to 20 seconds, and up to a minute or two when it finds a loss, because some assistants stop a tool that takes long; it reports each step meanwhile. One world can go well by luck. Before the recipe goes live, run `synclane rehearse` yourself, which lives three.
 
 ## Keeping credentials out of the conversation
 
@@ -157,4 +172,4 @@ Give one, both or neither; a job's key and arguments, and the machine it runs on
 
 ## Without MCP
 
-Any assistant can write a recipe from [`llms.txt`](../llms.txt) and the guide alone. Run `synclane init` and `synclane test` yourself and paste their output back: it holds no data and no credential, by design, so it is safe to share.
+Any assistant can write a recipe from [`llms.txt`](../llms.txt) and the guide alone. Run `synclane init`, `synclane test` and `synclane rehearse` yourself and paste their output back: it holds no data and no credential, by design, so it is safe to share.

@@ -2,9 +2,11 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using ModelContextProtocol;
 using Npgsql;
 using SyncLane.Cli;
 using SyncLane.Cli.Commands;
+using SyncLane.Cli.Mcp;
 using SyncLane.Cli.Rehearsal;
 using SyncLane.Http;
 using SyncLane.Tests.Support;
@@ -319,6 +321,26 @@ public sealed class RehearsalTests : IDisposable
         Assert.True(end.Hazards is { MovedPages: > 40, StalePages: 6, Kills: 24, DatabaseOutages: 4, Deploys: 12 }, $"{end}");
     }
 
+    /// <summary>Two at once, as an assistant may ask: they wait for each other, since they would hold each other's clock.</summary>
+    [PostgresFact]
+    public async Task An_assistant_gets_the_report_of_one_world_and_sees_each_line_as_it_is_written()
+    {
+        await File.WriteAllTextAsync(Path.Join(_folder.FullName, "items.jsonc"), Without(Json(Paging("page")), "since", "until"));
+        var tools = new RecipeTools(Host(PostgresTest.ListenConnectionString));
+        var progress = new Lines();
+
+        var texts = await Task.WhenAll(
+            tools.RehearseAsync("items.jsonc", progress: progress),
+            tools.RehearseAsync("items.jsonc", versionedBy: "none"));
+
+        Assert.All(texts, text => Assert.StartsWith("Done.", text));
+        Assert.All(texts, text => Assert.Contains("in 1 world.", text));
+        Assert.All(texts, text => Assert.Contains("PASSED", text));
+        Assert.All(texts, text => Assert.Contains("it lives three", text));
+        Assert.All(progress.Written, line => Assert.Contains(line, texts[0]));
+        Assert.Contains(progress.Written, line => line.StartsWith("World 1", StringComparison.Ordinal));
+    }
+
     /// <summary>History is read once. By page number and without an end it is read forwards, and no setting makes up for what moves.</summary>
     [PostgresFact]
     public async Task A_loss_that_only_the_recipe_can_mend_is_not_blamed_on_a_setting_or_on_SyncLane()
@@ -480,6 +502,13 @@ public sealed class RehearsalTests : IDisposable
             if (betweenPages is not null)
                 await betweenPages();
         }
+    }
+
+    private sealed class Lines : IProgress<ProgressNotificationValue>
+    {
+        public List<string> Written { get; } = [];
+
+        public void Report(ProgressNotificationValue value) => Written.Add(value.Message!);
     }
 
     private static async Task<long> DatabasesAsync()

@@ -46,12 +46,12 @@ SyncLane does not try to be a scheduler, a workflow engine or a data platform. H
 ```bash
 dotnet add package SyncLane
 dotnet add package SyncLane.Http             # recipes instead of handlers
-dotnet tool install --global SyncLane.Cli    # synclane init, test and mcp
+dotnet tool install --global SyncLane.Cli    # synclane init, test, rehearse and mcp
 ```
 
 ### With a recipe
 
-For an API that lists JSON records page by page, you write no request code. Give your AI assistant `synclane mcp` and a curl that works, and it writes the recipe, checks it and runs it for two pages ([docs/ai.md](docs/ai.md)); or run `synclane init` and `synclane test` yourself ([docs/recipes.md](docs/recipes.md#starting-from-a-curl)). Then:
+For an API that lists JSON records page by page, you write no request code. Give your AI assistant `synclane mcp` and a curl that works, and it writes the recipe, checks it and runs it for two pages ([docs/ai.md](docs/ai.md)); or run `synclane init` and `synclane test` yourself ([docs/recipes.md](docs/recipes.md#starting-from-a-curl)). `synclane rehearse` then puts the recipe through a year's worth of faults in about a minute, and says whether a record would be lost, why, and what keeps it ([docs/recipes.md](docs/recipes.md#rehearsing-before-you-go-live)). Then:
 
 ```csharp
 builder.Services.AddSyncLane(lane =>
