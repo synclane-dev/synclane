@@ -98,7 +98,7 @@ public sealed class CommandTests : IDisposable
     [Fact]
     public async Task Pages_by_change_time_that_share_their_last_record_are_not_called_a_repeated_page()
     {
-        File.WriteAllText(Path.Combine(_folder.FullName, "orders.jsonc"), """
+        File.WriteAllText(Path.Join(_folder.FullName, "orders.jsonc"), """
             {
               "name": "example-shop/orders",
               "request": { "url": "https://api.example-shop.com/v1/orders", "query": { "since": "{{window.start}}" } },
