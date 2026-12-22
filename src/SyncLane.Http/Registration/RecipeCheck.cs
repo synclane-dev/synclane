@@ -33,9 +33,24 @@ internal sealed partial class RecipeCheck(IEnumerable<SyncLaneOptions> engine, R
         if (errors.Count > 0)
             throw new SyncLaneException(errors);
 
+        WarnOfHistoryReadForward(declared.Select(type => (type.Queue, type.Description)));
         WarnOfNumberedWindows(declared.Select(type => (type.Queue, type.Description)));
         WarnOfLateChanges(declared.Select(type => (type.Queue, type.Description)));
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// No later window reads history again, so a record its pages skipped is lost whatever the overlap is. Read from the
+    /// last page to the first nothing is skipped, but only a list that the API ends at the window's end can be read so.
+    /// </summary>
+    private void WarnOfHistoryReadForward(IEnumerable<(string Queue, JobTypeDescription Type)> declared)
+    {
+        foreach (var (queue, type) in declared)
+        {
+            // Only a windowed type has an overlap.
+            if (type.Overlap is not null && recipes.TryGet(type.Name, out var binding) && binding.Recipe.SkipsInHistory)
+                LogHistoryReadForward(type.Name, queue);
+        }
     }
 
     /// <summary>
@@ -86,6 +101,9 @@ internal sealed partial class RecipeCheck(IEnumerable<SyncLaneOptions> engine, R
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
     public Task StoppedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Job type {JobType} on queue {Queue} pages by number or offset, and its recipe does not send {{{{window.end}}}}, so each slice of history is read once, from the first page to the last. A record that changes meanwhile moves the records after it up a place, and one of them can be skipped for good. Send {{{{window.end}}}} if the API takes an end: history is then read from the last page to the first, which skips none. If it does not, page by a cursor if the API has one, or set pagination.order to forward to accept this.")]
+    private partial void LogHistoryReadForward(string jobType, string queue);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Job type {JobType} on queue {Queue} pages by number or offset over windows whose overlap, {Overlap}, is shorter than every, {Every}. A record that changes while a window is read moves the records after it up a place, and one of them can be skipped for good. Set overlap to at least {Every} in Windowed(...), so each record is read by two windows.")]
     private partial void LogNumberedWindow(string jobType, string queue, TimeSpan overlap, TimeSpan every);

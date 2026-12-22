@@ -71,6 +71,38 @@ public class RecipeCheckTests
         Assert.Contains("Set overlap to at least 00:15:00", warning);
     }
 
+    /// <summary>History is read once, so no overlap helps. What helps is in the recipe, and the warning says what.</summary>
+    [Theory]
+    [InlineData("""{ "type": "page", "param": "page", "size": 100 }""", false, true)]
+    [InlineData("""{ "type": "offset", "param": "offset", "size": 100 }""", false, true)]
+    [InlineData("""{ "type": "page", "param": "page", "size": 100, "order": "backward" }""", false, true)]
+    [InlineData("""{ "type": "page", "param": "page", "size": 100 }""", true, false)]
+    [InlineData("""{ "type": "page", "param": "page", "size": 100, "order": "forward" }""", false, false)]
+    [InlineData("""{ "type": "cursor", "param": "cursor", "from": "$.next" }""", false, false)]
+    public async Task History_that_pages_by_number_can_only_read_forwards_is_a_warning_that_names_the_end_of_the_window(
+        string pagination, bool sendsEnd, bool warned)
+    {
+        var options = new SyncLaneOptions().AddQueue("shops", queue => queue.Windowed<HttpRecipeHandler>("orders", TimeSpan.FromDays(30), TimeSpan.FromDays(7)));
+        var query = sendsEnd ? """{ "from": "{{window.start}}", "to": "{{window.end}}" }""" : """{ "from": "{{window.start}}" }""";
+        var http = new HttpSourceOptions();
+        http.Recipe("orders", $$"""{ "name": "test/orders", "request": { "url": "https://api.example.com/orders", "query": {{query}} }, "pagination": {{pagination}} }""")
+            .WriteTo((_, _) => Task.CompletedTask);
+        var logs = new LogLines();
+
+        await new RecipeCheck([options], new RecipeRegistry(http.Bindings), logs.For<RecipeCheck>()).StartingAsync(CancellationToken.None);
+
+        var warnings = logs.Lines.Where(line => line.Level == LogLevel.Warning).Select(line => line.Text).ToList();
+        if (!warned)
+        {
+            Assert.Empty(warnings);
+            return;
+        }
+
+        var warning = Assert.Single(warnings);
+        Assert.Contains("orders on queue shops", warning);
+        Assert.Contains("Send {{window.end}}", warning);
+    }
+
     [Theory]
     [InlineData(60, 0, true)]
     [InlineData(60, 1, false)]
