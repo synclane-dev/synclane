@@ -5,7 +5,7 @@ using SyncLane.Cli.Mcp;
 
 namespace SyncLane.Cli;
 
-/// <summary>The <c>synclane</c> command: <c>init</c>, <c>test</c> and <c>mcp</c>, with help and the version from the parser.</summary>
+/// <summary>The <c>synclane</c> command: <c>init</c>, <c>test</c>, <c>rehearse</c> and <c>mcp</c>, with help and the version from the parser.</summary>
 internal static class SynclaneCommand
 {
     public static Task<int> RunAsync(string[] args, CliHost host, CancellationToken cancellationToken)
@@ -20,6 +20,7 @@ internal static class SynclaneCommand
             new VersionOption(),
             InitCommand.Create(host),
             TestCommand.Create(host),
+            RehearseCommand.Create(host),
             McpCommand.Create(host)
         };
 

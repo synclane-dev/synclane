@@ -62,4 +62,19 @@ public static class CliErrorCodes
 
     /// <summary>The application's answer is larger than the tools read.</summary>
     public const string ServerAnswerTooLarge = "SL6019";
+
+    /// <summary>No PostgreSQL server was given to <c>synclane rehearse</c>.</summary>
+    public const string RehearsalDatabaseMissing = "SL6020";
+
+    /// <summary>The PostgreSQL server given to <c>synclane rehearse</c> cannot be used.</summary>
+    public const string RehearsalDatabaseUnusable = "SL6021";
+
+    /// <summary>The recipe describes an API that <c>synclane rehearse</c> has no twin for yet.</summary>
+    public const string NotRehearsable = "SL6022";
+
+    /// <summary>An option of <c>synclane rehearse</c> is neither a length of time nor a record path.</summary>
+    public const string RehearsalOptionInvalid = "SL6023";
+
+    /// <summary>A rehearsal could not go on, so it says nothing about the recipe.</summary>
+    public const string RehearsalStuck = "SL6024";
 }
