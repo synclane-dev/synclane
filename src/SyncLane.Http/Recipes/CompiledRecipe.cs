@@ -61,6 +61,7 @@ internal sealed partial class CompiledRecipe
         Paginator = paginator;
         _backward = paginator is NumberedPagination pages ? new BackwardPagination(recipe.Name, pages) : null;
         _readsBackward = endsWindow && recipe.Pagination?.Order is not PageOrder.Forward;
+        SkipsInHistory = paginator is NumberedPagination && usesWindow && !endsWindow && recipe.Pagination?.Order is not PageOrder.Forward;
         Auth = auth;
         Rate = rate;
     }
@@ -93,6 +94,12 @@ internal sealed partial class CompiledRecipe
     public Origin Origin { get; }
 
     public IPaginator Paginator { get; }
+
+    /// <summary>
+    /// Whether a window that is read once can lose records without the recipe having asked for it: it pages by number, and
+    /// only its missing <c>{{window.end}}</c> keeps it from being read backwards. <c>"order": "forward"</c> is a choice.
+    /// </summary>
+    public bool SkipsInHistory { get; }
 
     /// <summary>
     /// The paging for the job's next page. A job that has begun keeps the direction it began in, which its cursor shows,
