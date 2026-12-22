@@ -34,10 +34,20 @@ internal readonly record struct PageRequest(IReadOnlyList<KeyValuePair<string, s
 
     /// <summary>The page may lie past the last one, so an API that refuses it has answered, and the job goes on.</summary>
     public bool MayBePastEnd { get; init; }
+
+    /// <summary>What to write for <c>{{window.start}}</c> instead of the start of the job's window.</summary>
+    public DateTimeOffset? WindowStart { get; init; }
 }
 
 /// <summary>What the pagination may look at in an answer.</summary>
-internal readonly record struct PageAnswer(JsonElement Root, JsonElement Records, IReadOnlyList<string> LinkHeaders, Uri RequestUri);
+internal readonly record struct PageAnswer(JsonElement Root, JsonElement Records, IReadOnlyList<string> LinkHeaders, Uri RequestUri)
+{
+    /// <summary>The start of the job's window, or <c>null</c> when it has none.</summary>
+    public DateTimeOffset? WindowStart { get; init; }
+
+    /// <summary>The end of the job's window, or <c>null</c> when it has none.</summary>
+    public DateTimeOffset? WindowEnd { get; init; }
+}
 
 /// <summary>
 /// Scheme, host and port: where a recipe is allowed to send requests. With <see cref="Hosts"/>, the host is any of them:

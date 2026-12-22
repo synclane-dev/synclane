@@ -94,6 +94,26 @@ public sealed class CommandTests : IDisposable
         Assert.NotEqual("mine", File.ReadAllText(Path.Combine(_folder.FullName, "orders.jsonc")));
     }
 
+    /// <summary>The second page holds the first one's last record on purpose, and here nothing else.</summary>
+    [Fact]
+    public async Task Pages_by_change_time_that_share_their_last_record_are_not_called_a_repeated_page()
+    {
+        File.WriteAllText(Path.Combine(_folder.FullName, "orders.jsonc"), """
+            {
+              "name": "example-shop/orders",
+              "request": { "url": "https://api.example-shop.com/v1/orders", "query": { "since": "{{window.start}}" } },
+              "records": "$.data",
+              "pagination": { "type": "changeTime", "fromLastRecord": "updated_at", "size": 2 }
+            }
+            """);
+
+        var exit = await Run(new ShopApi { ByChangeTime = true }, null, "test", "orders.jsonc");
+
+        Assert.Equal(0, exit);
+        Assert.Contains("Paging:  page 2 went on from when the last record changed.", _out.ToString());
+        Assert.Contains("1 records came on both pages, as happens with changeTime", _out.ToString());
+    }
+
     [Fact]
     public async Task A_paging_parameter_the_API_ignores_fails_the_test_and_names_the_parameter()
     {
@@ -261,6 +281,9 @@ public sealed class CommandTests : IDisposable
     {
         public bool IgnoresPage { get; init; }
 
+        /// <summary>Two orders an hour apart, and from the second one on only that.</summary>
+        public bool ByChangeTime { get; init; }
+
         public bool Refuses { get; init; }
 
         public bool Redirects { get; init; }
@@ -285,7 +308,10 @@ public sealed class CommandTests : IDisposable
 
             var number = IgnoresPage ? 1 : int.Parse(page ?? "1", System.Globalization.CultureInfo.InvariantCulture);
             var ids = number switch { 1 => new[] { 1, 2 }, 2 => [3, 4], _ => [] };
-            var records = string.Join(", ", ids.Select(id => $$"""{ "id": {{id}}, "updated_at": "2026-10-30T09:00:00Z", "total": {{id * 10}} }"""));
+            if (ByChangeTime)
+                ids = Seen.Count == 1 ? [1, 2] : [2];
+
+            var records = string.Join(", ", ids.Select(id => $$"""{ "id": {{id}}, "updated_at": "2026-10-30T0{{(ByChangeTime ? id : 9)}}:00:00Z", "total": {{id * 10}} }"""));
             var response = new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent($$"""{ "data": [{{records}}] }""", Encoding.UTF8, "application/json")

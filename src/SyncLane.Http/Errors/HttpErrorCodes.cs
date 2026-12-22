@@ -179,4 +179,10 @@ public static class HttpErrorCodes
 
     /// <summary>The host made from an owner's values is not one the recipe allows.</summary>
     public const string HostNotAllowed = "SL5133";
+
+    /// <summary>A recipe pages by change time and a page is not sorted by it, oldest first.</summary>
+    public const string PageOutOfOrder = "SL5134";
+
+    /// <summary>A recipe pages by change time and the next page would start no later than the one just read.</summary>
+    public const string PageNotAdvancing = "SL5135";
 }

@@ -201,6 +201,17 @@ internal static class HttpErrors
         $"Recipe '{recipe}': the answer points to the page that was just read. Following it would loop forever, so the " +
         "job stopped. Check that the recipe sends the cursor in the parameter the API reads.");
 
+    public static SyncError PageOutOfOrder(string recipe, string property) => new(
+        HttpErrorCodes.PageOutOfOrder, SyncErrorKind.Configuration,
+        $"Recipe '{recipe}': the page is not sorted by {property}, oldest first, and paging by changeTime would skip records " +
+        "in any other order. Ask the API for that order in request.query, or use another pagination type if it has none.");
+
+    public static SyncError PageNotAdvancing(string recipe, string property) => new(
+        HttpErrorCodes.PageNotAdvancing, SyncErrorKind.Configuration,
+        $"Recipe '{recipe}': the next page would start no later than the one just read, so the job stopped. Either every record " +
+        $"of a full page has the same {property}, or the API ignores {{{{window.start}}}}. Raise pagination.size to the most " +
+        "the API gives, and check the parameter that carries {{window.start}}.");
+
     public static SyncError TooManyPages(string recipe, int limit) => new(
         HttpErrorCodes.TooManyPages, SyncErrorKind.Configuration,
         $"Recipe '{recipe}': the job needs more than {limit:N0} pages. Either the API ignores the page parameter and returns the " +

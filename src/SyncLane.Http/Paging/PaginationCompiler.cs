@@ -11,6 +11,8 @@ internal static partial class PaginationCompiler
         Origin origin,
         IReadOnlyDictionary<string, string> query,
         string? secretParam,
+        bool sendsWindowStart,
+        WindowFormat format,
         List<SyncError> errors)
     {
         if (pagination is null)
@@ -47,7 +49,7 @@ internal static partial class PaginationCompiler
 
         if (!Enum.IsDefined(pagination.Type))
         {
-            Fail("type", "is not one of page, offset, cursor, nextUrl or linkHeader");
+            Fail("type", "is not one of page, offset, cursor, nextUrl, linkHeader or changeTime");
             return null;
         }
 
@@ -65,7 +67,8 @@ internal static partial class PaginationCompiler
 
         foreach (var (field, name) in new[] { ("param", pagination.Param), ("sizeParam", pagination.SizeParam) })
         {
-            if (name is not null && query.ContainsKey(name))
+            // For changeTime, param is refused below: "set it in one place" would send the reader the wrong way.
+            if (name is not null && query.ContainsKey(name) && !(field == "param" && pagination.Type == PaginationType.ChangeTime))
                 Fail(field, $"'{name}' is also set in request.query; set it in one place");
         }
 
@@ -110,6 +113,23 @@ internal static partial class PaginationCompiler
                 NotFor("hasMore", pagination.HasMore);
                 NotFor("order", pagination.Order);
                 break;
+
+            case PaginationType.ChangeTime:
+                Required("fromLastRecord", pagination.FromLastRecord);
+                if (pagination.Size is null && pagination.HasMore is null)
+                    Fail("size", "or hasMore is required for type changeTime; nothing else tells which page is the last");
+
+                if (!sendsWindowStart)
+                    Fail("type", "changeTime needs {{window.start}} in the request, which it moves from page to page");
+
+                if (format == WindowFormat.Date)
+                    Fail("type", "changeTime needs a window.format with a time of day, since a page can end within a day");
+
+                NotFor("param", pagination.Param);
+                NotFor("start", pagination.Start);
+                NotFor("from", pagination.From);
+                NotFor("order", pagination.Order);
+                break;
         }
 
         if (errors.Count > before)
@@ -120,6 +140,7 @@ internal static partial class PaginationCompiler
             PaginationType.Page => new NumberedPagination(recipe, false, pagination.Param!, pagination.Start ?? 1, pagination.Size, pagination.SizeParam),
             PaginationType.Offset => new NumberedPagination(recipe, true, pagination.Param!, pagination.Start ?? 0, pagination.Size, pagination.SizeParam),
             PaginationType.Cursor => new CursorPagination(recipe, pagination.Param!, from, pagination.FromLastRecord, hasMore, pagination.Size, pagination.SizeParam),
+            PaginationType.ChangeTime => new ChangeTimePagination(recipe, pagination.FromLastRecord!, hasMore, pagination.Size, pagination.SizeParam, format),
             _ => new UrlPagination(recipe, origin, from, secretParam)
         };
     }
@@ -131,6 +152,7 @@ internal static partial class PaginationCompiler
         PaginationType.Cursor => "cursor",
         PaginationType.NextUrl => "nextUrl",
         PaginationType.LinkHeader => "linkHeader",
+        PaginationType.ChangeTime => "changeTime",
         _ => type.ToString()
     };
 

@@ -306,6 +306,7 @@ public sealed class RehearsalTests : IDisposable
     [PostgresTheory]
     [InlineData("Link header", true)]
     [InlineData("last record", true)]
+    [InlineData("change time", true)]
     [InlineData("page", false)]
     public async Task Right_settings_lose_nothing_with_a_window_that_has_no_end_or_none_at_all(string paging, bool hasStart)
     {
@@ -511,6 +512,7 @@ public sealed class RehearsalTests : IDisposable
         "last record" => """{ "type": "cursor", "param": "after", "fromLastRecord": "id" }""",
         "next URL" => """{ "type": "nextUrl", "from": "$.next" }""",
         "Link header" => """{ "type": "linkHeader" }""",
+        "change time" => """{ "type": "changeTime", "fromLastRecord": "updated_at", "size": 100, "sizeParam": "limit" }""",
         _ => """{ "type": "cursor", "param": "after", "from": "$.next" }"""
     };
 

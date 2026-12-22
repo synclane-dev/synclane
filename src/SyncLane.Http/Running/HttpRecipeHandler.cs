@@ -83,7 +83,11 @@ public sealed class HttpRecipeHandler : IJobHandler
         }
 
         // The next cursor is worked out before the sink runs, so a pagination that cannot go on writes nothing.
-        var next = paginator.Next(cursor, new PageAnswer(answer.Document.RootElement, records.Value, answer.Links, answer.Url));
+        var next = paginator.Next(cursor, new PageAnswer(answer.Document.RootElement, records.Value, answer.Links, answer.Url)
+        {
+            WindowStart = job.WindowStart,
+            WindowEnd = job.WindowEnd
+        });
         if (!next.Succeeded)
             throw new JobAbandonedException(string.Join("; ", next.Errors));
 
