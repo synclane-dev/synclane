@@ -111,6 +111,39 @@ internal static class CliErrors
         CliErrorCodes.ServerAnswerTooLarge, SyncErrorKind.Unavailable,
         $"The application's answer is larger than {bytes / (1024 * 1024)} MB, more than a page of SyncLane's monitor. Check that --server names the prefix passed to MapSyncLane.");
 
+    public static SyncError RehearsalDatabaseMissing(string variable) => new(
+        CliErrorCodes.RehearsalDatabaseMissing, SyncErrorKind.Configuration,
+        $"A rehearsal runs on a real PostgreSQL, and {variable} is not set. Set it to the connection string of a server on which " +
+        "it may create databases, such as a local one. It creates its own, drops them afterwards and touches nothing else there.");
+
+    public static SyncError RehearsalDatabaseUnusable(string variable, string? sqlState) => new(
+        CliErrorCodes.RehearsalDatabaseUnusable, SyncErrorKind.Unavailable,
+        $"The PostgreSQL server in {variable} could not be used" + sqlState switch
+        {
+            null => ": it was not reached, or the connection string cannot be read. Check that the server runs and that 'Host=...;Username=...;Database=...' is right.",
+            "42501" => ": its user may not create databases. Run ALTER ROLE ... CREATEDB, or name another user.",
+            "28P01" or "28000" => ": it refused the user or the password, or takes only encrypted connections, which a rehearsal does not use. Check them, or name a local server.",
+            _ => $" (SQLSTATE {sqlState}). SyncLane needs PostgreSQL 14 or newer and a server of its own, not a connection pooler."
+        });
+
+    public static SyncError NotRehearsable(string recipe, string reason) => new(
+        CliErrorCodes.NotRehearsable, SyncErrorKind.Validation,
+        $"Recipe '{recipe}' cannot be rehearsed yet: {reason}. A rehearsal takes recipes with a time window in the query that page by number, by offset or by a cursor in the answer. " +
+        "'synclane test' runs every recipe.");
+
+    public static SyncError LengthInvalid(string option, string text) => new(
+        CliErrorCodes.RehearsalOptionInvalid, SyncErrorKind.Validation,
+        $"{option} is '{text}', which is not a length of time. Give a number and a unit, such as 90s, 15m, 1h or 7d.");
+
+    public static SyncError PathInvalid(string option, string text) => new(
+        CliErrorCodes.RehearsalOptionInvalid, SyncErrorKind.Validation,
+        $"{option} is '{text}', which is not the path of one field in a record. Give one such as $.id or $.meta.updated_at, in quotes, since a shell reads $ itself.");
+
+    public static SyncError RehearsalStuck(string waitedFor, TimeSpan patience) => new(
+        CliErrorCodes.RehearsalStuck, SyncErrorKind.Unavailable,
+        $"The rehearsal stopped, and says nothing about the recipe: it waited for {waitedFor}, longer than {patience.TotalSeconds:0} seconds. " +
+        "Run it again when the machine and the server are less busy.");
+
     private static string Reason(HttpRequestError error) => error switch
     {
         HttpRequestError.NameResolutionError => "the host name could not be resolved",
