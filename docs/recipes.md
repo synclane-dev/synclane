@@ -18,7 +18,9 @@ flowchart LR
     curl["A curl that works"] -->|"synclane init"| draft["orders.jsonc<br/>a comment on every guess"]
     draft -->|"synclane test"| check["two pages, no database<br/>structure, never data"]
     check -->|"fix and test again"| draft
-    check -->|"ship it"| app["your app<br/>http.Recipe(...)"]
+    check -->|"synclane rehearse"| lived["a year's worth of faults<br/>against a twin of the API"]
+    lived -->|"a record was lost: fix and rehearse again"| draft
+    lived -->|"ship it"| app["your app<br/>http.Recipe(...)"]
     ai["your AI assistant<br/>synclane mcp"] -.->|"the same steps, for you"| draft
 ```
 
@@ -81,6 +83,54 @@ The recipe works.
 **Signed recipes:** a recipe that signs its requests with an `IRequestSigner` runs your code, which `test` cannot load. Test it from your application.
 
 The command is the `SyncLane.Cli` tool: `dotnet tool install --global SyncLane.Cli`. From a clone, `dotnet run --project src/SyncLane.Cli -- init ...` does the same.
+
+
+## Rehearsing before you go live
+
+`synclane test` shows that a recipe reads the API. It cannot show that nothing gets lost in the months after: a record that changes while its page is read, an `overlap` that is too short, a process that dies with a page in hand. Those fail nothing and log nothing; a record is simply missing. `synclane rehearse` makes them happen before your users do:
+
+```bash
+export SYNCLANE_REHEARSAL_DB="Host=localhost;Port=5433;Username=postgres"
+synclane rehearse orders.jsonc --every 15m
+```
+
+It runs the recipe with the real engine on a real PostgreSQL, against a twin of the API that it builds from the recipe, on a clock that jumps over the waiting. Three worlds of three days, or longer for a job that runs less often, take about a minute. **No request goes to the real API, and no credential is asked for.**
+
+```text
+World 1  14 lost                                  12 s
+
+FAILED   14 lost, of 23,720 records.
+
+Why      The API pages by number. A record that changed on a page already read moved the ones behind it up,
+         so the next page began one too far, and no later window read the skipped one again.
+Fix      ...
+```
+
+- **`PASSED`** comes with the settings that were rehearsed, as code to paste into `AddSyncLane`. The command exits with 0.
+- **`FAILED`** says why, and names a setting as the fix only after it was tried and lost nothing. When only the recipe can mend it, it says what to change there. The command exits with 1, so it can run in CI. The twin is made hard on purpose: the number is no forecast for a real year.
+- **`Tried`** counts what was thrown at the recipe, and **`Not tried`** what was not. **`Assumed`** lists what was taken for granted about the API; check those lines against its documentation.
+
+| Option | Give it | Left out |
+| --- | --- | --- |
+| `--every` | The job type's `every`, such as `90s`, `15m`, `1h` or `1d` | `15m` |
+| `--overlap` | Its `overlap` | The one that is right for the recipe |
+| `--slice` | Its `slice` | `1d` |
+| `--keyed-by` | The path in `KeyedBy(...)`, in quotes | `'$.id'` |
+| `--versioned-by` | The path in `VersionedBy(...)`, in quotes, or `none` for a table without one | `'$.updated_at'` |
+
+**The PostgreSQL** can be any server, version 14 or newer, on which the user may create databases. The rehearsal creates its own, drops them afterwards and touches nothing else, but use a local one: it keeps a server busy. If you have none, Docker gives you one that only your machine reaches:
+
+```bash
+docker run --rm -d --name rehearsal -p 127.0.0.1:5433:5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17
+```
+
+**What passing does not say:**
+
+- Whether the real API works as the recipe describes it. `synclane test` asks that.
+- Anything about credentials and tokens that expire, deleted records, or many accounts at once.
+- That nothing can be lost. It says that nothing was, under what the report lists.
+
+A recipe whose window is written as dates (`"format": "date"`) cannot be rehearsed (`SL6022`).
 
 ## A recipe
 

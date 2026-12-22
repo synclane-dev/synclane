@@ -34,12 +34,10 @@ internal static partial class RehearseCommand
             DefaultValueFactory = _ => RehearsalSettings.DefaultVersion
         };
 
-        // Hidden until the docs describe it (D103).
         var command = new Command("rehearse", "Runs a recipe through a year's worth of faults against a local twin of its API, says whether a record was lost, why, and which setting keeps it.")
         {
             recipe, every, overlap, slice, key, version
         };
-        command.Hidden = true;
         command.SetAction((result, cancellationToken) => RunAsync(
             result.GetValue(recipe)!,
             new Asked(result.GetValue(every)!, result.GetValue(overlap), result.GetValue(slice), result.GetValue(key)!, result.GetValue(version)!),
@@ -73,11 +71,12 @@ internal static partial class RehearseCommand
 
         var settings = read.Value!;
         var report = new RehearsalReport(recipe, settings, host.Out);
-        report.Start(Seeds.Length);
+        var seeds = Seeds[..(asked.Worlds ?? Seeds.Length)];
+        report.Start(seeds.Length);
         var owner = new OneOwner(TestCommand.OwnerValue().Matches(JsonSerializer.Serialize(recipe)).Select(match => match.Groups["name"].Value).Where(name => name != "key").Distinct(StringComparer.Ordinal));
         try
         {
-            return await RehearseAsync(new RehearsedRecipe(recipe, owner, server, host), recipe, settings, report, host, cancellationToken);
+            return await RehearseAsync(new RehearsedRecipe(recipe, owner, server, host), recipe, settings, seeds, report, host, cancellationToken);
         }
         catch (SyncLaneException exception)
         {
@@ -91,9 +90,9 @@ internal static partial class RehearseCommand
     }
 
     private static async Task<int> RehearseAsync(
-        RehearsedRecipe rehearsed, HttpRecipe recipe, RehearsalSettings settings, RehearsalReport report, CliHost host, CancellationToken cancellationToken)
+        RehearsedRecipe rehearsed, HttpRecipe recipe, RehearsalSettings settings, int[] seeds, RehearsalReport report, CliHost host, CancellationToken cancellationToken)
     {
-        var lived = await LiveAsync(rehearsed, settings, report, host, cancellationToken);
+        var lived = await LiveAsync(rehearsed, settings, seeds, report, host, cancellationToken);
         if (!lived.Succeeded)
             return host.Fail(lived.Errors);
 
@@ -106,7 +105,7 @@ internal static partial class RehearseCommand
             return 0;
         }
 
-        var seed = Seeds[ends.Count - 1];
+        var seed = seeds[ends.Count - 1];
         report.Searching(seed);
         var findings = new List<Finding>();
 
@@ -127,7 +126,7 @@ internal static partial class RehearseCommand
         if (remedy is not null)
         {
             report.Trying(remedy);
-            var better = await LiveAsync(rehearsed, remedy, report, host, cancellationToken);
+            var better = await LiveAsync(rehearsed, remedy, seeds, report, host, cancellationToken);
             if (!better.Succeeded)
                 return host.Fail(better.Errors);
 
@@ -142,12 +141,12 @@ internal static partial class RehearseCommand
 
     /// <summary>Lives the worlds until one loses a record: that is enough to fail, and the time goes to finding out why.</summary>
     private static async Task<SyncResult<IReadOnlyList<WorldEnd>>> LiveAsync(
-        RehearsedRecipe rehearsed, RehearsalSettings settings, RehearsalReport report, CliHost host, CancellationToken cancellationToken)
+        RehearsedRecipe rehearsed, RehearsalSettings settings, int[] seeds, RehearsalReport report, CliHost host, CancellationToken cancellationToken)
     {
         var ends = new List<WorldEnd>();
 
         // Sequential: the clock waits until the whole process is idle, so two worlds would hold each other up.
-        foreach (var seed in Seeds)
+        foreach (var seed in seeds)
         {
             var started = host.Time.GetTimestamp();
             var lived = await rehearsed.LiveAsync(settings, seed, Trouble.All, cancellationToken);
@@ -222,8 +221,8 @@ internal static partial class RehearseCommand
     [GeneratedRegex(@"^\$(\.[A-Za-z0-9_\-]+)+\z")]
     private static partial Regex RecordPath();
 
-    /// <summary>The options as they were typed, and how many windows a world lasts for, which is not an option.</summary>
+    /// <summary>The options as they were typed, and what is not an option: how many windows a world lasts for, and how many worlds there are.</summary>
     internal sealed record Asked(
         string Every = "15m", string? Overlap = null, string? Slice = null, string KeyedBy = RehearsalSettings.DefaultKey, string VersionedBy = RehearsalSettings.DefaultVersion,
-        int? Windows = null);
+        int? Windows = null, int? Worlds = null);
 }

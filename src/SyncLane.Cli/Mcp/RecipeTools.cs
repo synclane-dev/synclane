@@ -1,10 +1,13 @@
 using System.ComponentModel;
+using System.Globalization;
 using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
+using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using SyncLane.Cli.Commands;
+using SyncLane.Cli.Rehearsal;
 using SyncLane.Http;
 
 namespace SyncLane.Cli.Mcp;
@@ -25,11 +28,18 @@ internal sealed partial class RecipeTools(CliHost host)
         3. Fix what its notes say, and check the file with synclane_check.
         4. Run synclane_test: it fetches two pages and reports the records' fields, whether the key is unique and whether
            paging works. It reports structure, never data.
+        5. Run synclane_rehearse with the settings the job type will have. It says whether that recipe with those settings
+           would lose records to changes, outages and restarts, why, and what keeps them. Change what it names and run it
+           again until it passes. It needs a PostgreSQL the person names in SYNCLANE_REHEARSAL_DB in this server's
+           environment; if that is not set, tell the person, and never ask for the connection string here.
         Credentials never go in a recipe or in this conversation. If the curl needs a token or key, ask the person to put
         it in an environment variable of this server and write $NAME in the curl instead; synclane_init reads it there.
         synclane_test names the variables a recipe's credential needs. An error code such as SL5106 is explained by
         synclane_explain_error.
         """;
+
+    /// <summary>A rehearsal's clock moves only while nothing in the process works, so two at once would hold each other up.</summary>
+    private static readonly SemaphoreSlim OneRehearsal = new(1, 1);
 
     public static McpServerOptions Options(CliHost host)
     {
@@ -56,6 +66,17 @@ internal sealed partial class RecipeTools(CliHost host)
                                   "fields, whether the key is unique and whether page 2 brought new records. Structure only, never data.",
                     OpenWorld = true,
                     ReadOnly = true
+                }),
+                McpServerTool.Create(tools.RehearseAsync, new()
+                {
+                    Name = "synclane_rehearse",
+                    Description = "Runs a recipe through a year's worth of faults: records that change while they are read, late changes, " +
+                                  "outages, crashes and deploys, on the real engine against a local twin of the API. Says whether a record " +
+                                  "was lost or left old, why, and which setting or change to the recipe keeps it, once that was tried. " +
+                                  "Takes about 20 seconds, and up to two minutes when it finds a loss. Sends nothing to the real API. " +
+                                  "Works in databases of its own on the PostgreSQL in this server's SYNCLANE_REHEARSAL_DB.",
+                    OpenWorld = false,
+                    Destructive = false
                 }),
                 McpServerTool.Create(tools.CheckAsync, new()
                 {
@@ -128,6 +149,49 @@ internal sealed partial class RecipeTools(CliHost host)
             : CaptureAsync(null, captured => TestCommand.RunAsync(file, owner, since, captured, cancellationToken, values));
     }
 
+    public async Task<string> RehearseAsync(
+        [Description("The recipe file, inside the folder.")]
+        string file,
+        [Description("How often the job type will run: a length such as 15m, 1h or 1d.")]
+        string every = "15m",
+        [Description("The overlap the job type will have. Leave it out for the one that is right for the recipe.")]
+        string? overlap = null,
+        [Description("The slice the job type will have. Left out, 1d.")]
+        string? slice = null,
+        [Description("The path that will be given to KeyedBy(...).")]
+        string keyedBy = RehearsalSettings.DefaultKey,
+        [Description("The path that will be given to VersionedBy(...), or none for a table without one.")]
+        string versionedBy = RehearsalSettings.DefaultVersion,
+        IProgress<ProgressNotificationValue>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        if (Outside(file) is { } outside)
+            return Failed(outside);
+
+        await OneRehearsal.WaitAsync(cancellationToken);
+        try
+        {
+            // One world: some assistants give a tool a minute.
+            var asked = new RehearseCommand.Asked(every, overlap, slice, keyedBy, versionedBy, Worlds: 1);
+            var passed = false;
+            var text = await CaptureAsync(null, async captured =>
+            {
+                var code = await RehearseCommand.RunAsync(file, asked, captured.Reading(host.Environment), cancellationToken);
+                passed = code == 0;
+                return code;
+            }, progress);
+
+            return passed
+                ? $"{text}\n\nThis was one world, and one can go well by luck. Before the recipe goes live, run 'synclane rehearse' with the same settings in a terminal: it lives three."
+                : text;
+        }
+        finally
+        {
+            OneRehearsal.Release();
+        }
+    }
+
     public async Task<string> CheckAsync(
         [Description("The recipe file, inside the folder.")]
         string file,
@@ -143,7 +207,7 @@ internal sealed partial class RecipeTools(CliHost host)
 
         var parsed = HttpRecipe.Parse(await File.ReadAllTextAsync(path, cancellationToken));
         return parsed.Succeeded
-            ? $"{file} is a valid recipe for {parsed.Value!.Name}. Next: synclane_test."
+            ? $"{file} is a valid recipe for {parsed.Value!.Name}. Next: synclane_test, then synclane_rehearse."
             : $"{file} has {parsed.Errors.Count} problems:\n{string.Join('\n', parsed.Errors)}";
     }
 
@@ -167,7 +231,7 @@ internal sealed partial class RecipeTools(CliHost host)
 
     /// <summary>Replaces <c>$NAME</c> and <c>${NAME}</c> with the variable's value, where it is set; leaves the rest.</summary>
     internal string Expand(string curl) =>
-        Variable().Replace(curl, match => host.Environment(match.Groups["name"].Value) is { Length: > 0 } value ? value : match.Value);
+        Variable().Replace(curl, match => Sendable(match.Groups["name"].Value) is { Length: > 0 } value ? value : match.Value);
 
     /// <summary>The refusal for a path outside the folder, or <c>null</c> for one inside it.</summary>
     internal SyncError? Outside(string file)
@@ -177,9 +241,9 @@ internal sealed partial class RecipeTools(CliHost host)
     }
 
     /// <summary>Runs a command with its terminal replaced by text, and returns that text, first line saying whether it worked.</summary>
-    private async Task<string> CaptureAsync(string? piped, Func<CliHost, Task<int>> run)
+    private async Task<string> CaptureAsync(string? piped, Func<CliHost, Task<int>> run, IProgress<ProgressNotificationValue>? progress = null)
     {
-        using var output = new StringWriter();
+        using var output = new ReportingWriter(progress);
         using var error = new StringWriter();
         var captured = new CliHost
         {
@@ -188,7 +252,7 @@ internal sealed partial class RecipeTools(CliHost host)
             Directory = host.Directory,
             Piped = piped is null ? null : new StringReader(piped),
             AskSecret = null,
-            Environment = host.Environment,
+            Environment = Sendable,
             Network = host.Network,
             Time = host.Time
         };
@@ -198,10 +262,30 @@ internal sealed partial class RecipeTools(CliHost host)
         return text.ToString().TrimEnd();
     }
 
+    /// <summary>
+    /// What the tools that send requests may read from the environment. The conversation gives them the address, so the
+    /// rehearsal's connection string, which can hold a password, is not among it.
+    /// </summary>
+    private string? Sendable(string name) =>
+        name.Equals(RehearsalDatabase.Variable, StringComparison.OrdinalIgnoreCase) ? null : host.Environment(name);
+
     private static string Failed(SyncError error) => $"Failed.\n{error}";
 
     private static string Version() =>
         typeof(RecipeTools).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "0.0.0";
+
+    /// <summary>Keeps what a command writes, and passes each line on as it is written, so an assistant sees that a long one is at work.</summary>
+    private sealed class ReportingWriter(IProgress<ProgressNotificationValue>? progress) : StringWriter(CultureInfo.InvariantCulture)
+    {
+        private int _lines;
+
+        public override void WriteLine(string? value)
+        {
+            base.WriteLine(value);
+            if (!string.IsNullOrWhiteSpace(value))
+                progress?.Report(new ProgressNotificationValue { Progress = ++_lines, Message = value.Trim() });
+        }
+    }
 
     [GeneratedRegex(@"\$\{?(?<name>[A-Za-z_][A-Za-z0-9_]*)\}?")]
     private static partial Regex Variable();

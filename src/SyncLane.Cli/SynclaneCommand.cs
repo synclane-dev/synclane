@@ -14,7 +14,7 @@ internal static class SynclaneCommand
         ArgumentNullException.ThrowIfNull(host);
 
         // Not a RootCommand: that takes its name from the assembly, SyncLane.Cli, and people type synclane.
-        var root = new Command("synclane", "Turns a working curl into a SyncLane recipe, and tests a recipe without a database.")
+        var root = new Command("synclane", "Turns a working curl into a SyncLane recipe, tests it without a database, and rehearses it before it goes live.")
         {
             new HelpOption(),
             new VersionOption(),

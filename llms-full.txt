@@ -6,7 +6,7 @@ Every page listed under Docs and Running it, in one file: [llms-full.txt](https:
 
 Notes for writing recipes:
 
-- Start from a curl that works. `synclane init` (the `SyncLane.Cli` tool) sends it once and writes a draft with a comment beside every guess; `synclane test` runs a recipe for two pages without a database and reports structure, never data. `synclane mcp` gives an AI assistant the same as tools; with the .NET 10 SDK it runs without installing as `dnx SyncLane.Cli --yes mcp`, and it is listed in the MCP Registry as `io.github.synclane-dev/synclane`.
+- Start from a curl that works. `synclane init` (the `SyncLane.Cli` tool) sends it once and writes a draft with a comment beside every guess; `synclane test` runs a recipe for two pages without a database and reports structure, never data; `synclane rehearse` runs it with its settings through a year's worth of faults against a local twin of the API and says whether a record was lost, why, and what keeps it. Rehearse every recipe before it goes live: a lost record fails nothing. `synclane mcp` gives an AI assistant the same as tools; with the .NET 10 SDK it runs without installing as `dnx SyncLane.Cli --yes mcp`, and it is listed in the MCP Registry as `io.github.synclane-dev/synclane`.
 - A recipe never holds a credential. It names one (`"auth": { "type": "bearer", "credential": "example-shop" }`); the application's credential store, or an environment variable when testing, supplies the value. Never write a token, key or password into a recipe, a curl you suggest, or a reply.
 - Every field is described in the JSON Schema; put `"$schema"` at the top of a recipe for completion in an editor.
 - Requests go only to the host a recipe names, or to one of the hosts it lists in `request.hosts` when the host is made from the owner's values; redirects are not followed. Values an account needs besides its key (a marketplace, a region) come from the owner as `{{owner.<value>}}`; `{{request.id}}` is a new UUID per request.
@@ -318,14 +318,16 @@ builder.Services.AddSyncLane(builder.Configuration.GetSection("SyncLane"), lane 
 
 - A new queue's name starts with the application's name, so it cannot meet another application's on the schema. A queue that already runs keeps its name.
 - `Windowed`: history in slices back to `horizon`, newest first, then one job per `every` from where the data ends.
-- `overlap`: each recurring window starts this much before the last one ended. It catches records that appear late with an older date, so set it to at least the delay the API's documentation states (a recipe with `window.lateBy` logs a warning at start-up when it is shorter), and, when the API pages by number or offset, records that were skipped because others changed while the window was read: a record that leaves its place moves every later one up, and the next page starts a record late. For such an API, set `overlap` to at least `every`, so each record is read by two windows, even after a window that started late and so covered more than a period; a recipe that pages by number over windows with less logs a warning at start-up that says so. History needs no overlap: a recipe reads what is read only once from the last page to the first, which skips nothing. Set `"order": "forward"` in its `pagination` only in the cases [Pagination](recipes.md#pagination) names.
+- `overlap`: each recurring window starts this much before the last one ended. It catches records that appear late with an older date, so set it to at least the delay the API's documentation states (a recipe with `window.lateBy` logs a warning at start-up when it is shorter), and, when the API pages by number or offset, records that were skipped because others changed while the window was read: a record that leaves its place moves every later one up, and the next page starts a record late. For such an API, set `overlap` to at least `every`, so each record is read by two windows, even after a window that started late and so covered more than a period; a recipe that pages by number over windows with less logs a warning at start-up that says so. History needs no overlap: a recipe that sends `{{window.end}}` reads what is read only once from the last page to the first, which skips nothing. Set `"order": "forward"` in its `pagination` only in the cases [Pagination](recipes.md#pagination) names.
 - `Snapshot`: one job that reads everything, then one per `every`.
 - `Handle`: never planned; runs only when enqueued.
 - Each job type is a handler ([step 4a](#step-4a-a-handler)) or a recipe ([step 4b](#step-4b-a-recipe)), never both. A recipe's job type is declared with `HttpRecipeHandler` and has the recipe's name: `.Windowed<HttpRecipeHandler>("orders", ...)` for `http.Recipe("orders", ...)`.
 - Types run in the order they are declared, within a priority.
 - Declare the same budgets in every process that calls the API, the web process included.
 
-**Done when** the application starts, the log shows no `SL1xxx` error, the schema `synclane` exists with its tables, and `synclane.jobs` has rows for the owners from step 3.
+**With a recipe, rehearse these settings before they run.** `synclane rehearse Sync/Recipes/orders.jsonc --every 15m --overlap 10m --slice 7d` puts the recipe and the numbers above through a year's worth of faults against a twin of the API, and says whether a record would be lost, why, and which setting or change to the recipe keeps it. It needs `SYNCLANE_REHEARSAL_DB`, a PostgreSQL on which it may create databases, such as a local one, never the project's own. Add `--keyed-by` and `--versioned-by` when `WriteToPostgres` has other paths than `$.id` and `$.updated_at`, and `--versioned-by none` when it has no version. Use the settings it prints; when it names a change to the recipe, make it and rehearse again. See [Rehearsing before you go live](recipes.md#rehearsing-before-you-go-live).
+
+**Done when** `synclane rehearse` passes for each recipe with the settings in the code, the application starts, the log shows no `SL1xxx` error, the schema `synclane` exists with its tables, and `synclane.jobs` has rows for the owners from step 3.
 
 ### Step 6. Split the roles, if you chose to
 
@@ -620,6 +622,7 @@ The gates of [section 5](#5-prove-it), shorter: the project's tests pass unchang
 | `overlap` shorter than the delay the API's documentation states for changes to show up | A change that appears after its window was read is never read, unless it changes again. Nothing fails; the record stays old. | `overlap` at least the delay, and the delay in the recipe's `window.lateBy`. |
 | `overlap` shorter than `every` on an API that pages by number or offset | A record that changes while a window is read moves the later ones up, and one is skipped for good. Nothing fails. | `overlap` at least `every`. |
 | A recipe that pages by number or offset and sends `{{window.start}}` without `{{window.end}}` | History is read once, from the first page to the last: a record that changes meanwhile hides another for good. Every slice also reads everything up to the present. A warning at start-up says so. | Send `{{window.end}}` when the API takes an end; otherwise page by [`changeTime`](recipes.md#paging-by-change-time) when the list can be sorted by when records changed, oldest first, or by a cursor if it has one. |
+| Going live because `synclane test` passed | It shows that the API answers as the recipe says, not that records survive changes, outages and restarts in the months after. | `synclane rehearse` with the settings in the code ([step 5](#step-5-declare-the-queue)). |
 | A slice that takes hours for the biggest owner | A failure late in the slice repeats most of it. | A slice that finishes in minutes at the API's rate. |
 | Looping over all pages in one handler call | Nothing is saved until the end; a crash starts over. | Return after one page. |
 | A budget declared only in the worker | The web process's calls do not count against the limit. | The same `AddBudget` in every process that calls the API. |
@@ -650,6 +653,7 @@ The gates of [section 5](#5-prove-it), shorter: the project's tests pass unchang
 - [ ] Owner keys are stable; owners that share a limit share a lane and a budget key.
 - [ ] Every write is an upsert; a page run twice changes nothing.
 - [ ] `overlap` covers the delay the API's documentation states for changes to show up, and the recipe says it in `window.lateBy`.
+- [ ] Every recipe passed `synclane rehearse` with the settings it is declared with.
 - [ ] Each handler returns after one page, uses the job's window and cursor, and throws the right exception for `429` and revoked access.
 - [ ] Budgets are declared in every process that calls the API.
 - [ ] No credential in code, recipes, configuration files, tests or cursors.
@@ -687,7 +691,9 @@ flowchart LR
     curl["A curl that works"] -->|"synclane init"| draft["orders.jsonc<br/>a comment on every guess"]
     draft -->|"synclane test"| check["two pages, no database<br/>structure, never data"]
     check -->|"fix and test again"| draft
-    check -->|"ship it"| app["your app<br/>http.Recipe(...)"]
+    check -->|"synclane rehearse"| lived["a year's worth of faults<br/>against a twin of the API"]
+    lived -->|"a record was lost: fix and rehearse again"| draft
+    lived -->|"ship it"| app["your app<br/>http.Recipe(...)"]
     ai["your AI assistant<br/>synclane mcp"] -.->|"the same steps, for you"| draft
 ```
 
@@ -750,6 +756,54 @@ The recipe works.
 **Signed recipes:** a recipe that signs its requests with an `IRequestSigner` runs your code, which `test` cannot load. Test it from your application.
 
 The command is the `SyncLane.Cli` tool: `dotnet tool install --global SyncLane.Cli`. From a clone, `dotnet run --project src/SyncLane.Cli -- init ...` does the same.
+
+
+## Rehearsing before you go live
+
+`synclane test` shows that a recipe reads the API. It cannot show that nothing gets lost in the months after: a record that changes while its page is read, an `overlap` that is too short, a process that dies with a page in hand. Those fail nothing and log nothing; a record is simply missing. `synclane rehearse` makes them happen before your users do:
+
+```bash
+export SYNCLANE_REHEARSAL_DB="Host=localhost;Port=5433;Username=postgres"
+synclane rehearse orders.jsonc --every 15m
+```
+
+It runs the recipe with the real engine on a real PostgreSQL, against a twin of the API that it builds from the recipe, on a clock that jumps over the waiting. Three worlds of three days, or longer for a job that runs less often, take about a minute. **No request goes to the real API, and no credential is asked for.**
+
+```text
+World 1  14 lost                                  12 s
+
+FAILED   14 lost, of 23,720 records.
+
+Why      The API pages by number. A record that changed on a page already read moved the ones behind it up,
+         so the next page began one too far, and no later window read the skipped one again.
+Fix      ...
+```
+
+- **`PASSED`** comes with the settings that were rehearsed, as code to paste into `AddSyncLane`. The command exits with 0.
+- **`FAILED`** says why, and names a setting as the fix only after it was tried and lost nothing. When only the recipe can mend it, it says what to change there. The command exits with 1, so it can run in CI. The twin is made hard on purpose: the number is no forecast for a real year.
+- **`Tried`** counts what was thrown at the recipe, and **`Not tried`** what was not. **`Assumed`** lists what was taken for granted about the API; check those lines against its documentation.
+
+| Option | Give it | Left out |
+| --- | --- | --- |
+| `--every` | The job type's `every`, such as `90s`, `15m`, `1h` or `1d` | `15m` |
+| `--overlap` | Its `overlap` | The one that is right for the recipe |
+| `--slice` | Its `slice` | `1d` |
+| `--keyed-by` | The path in `KeyedBy(...)`, in quotes | `'$.id'` |
+| `--versioned-by` | The path in `VersionedBy(...)`, in quotes, or `none` for a table without one | `'$.updated_at'` |
+
+**The PostgreSQL** can be any server, version 14 or newer, on which the user may create databases. The rehearsal creates its own, drops them afterwards and touches nothing else, but use a local one: it keeps a server busy. If you have none, Docker gives you one that only your machine reaches:
+
+```bash
+docker run --rm -d --name rehearsal -p 127.0.0.1:5433:5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17
+```
+
+**What passing does not say:**
+
+- Whether the real API works as the recipe describes it. `synclane test` asks that.
+- Anything about credentials and tokens that expire, deleted records, or many accounts at once.
+- That nothing can be lost. It says that nothing was, under what the report lists.
+
+A recipe whose window is written as dates (`"format": "date"`) cannot be rehearsed (`SL6022`).
 
 ## A recipe
 
@@ -1719,9 +1773,9 @@ An AI assistant can write a recipe for you, and it can tell you [what a running 
 An AI assistant can write a recipe for you from a curl that works. SyncLane gives it two things:
 
 - **[`llms.txt`](../llms.txt)**, at the root of the repository: a short summary and links to the recipe guide, the JSON Schema and the error catalog, in the format assistants read. Point any assistant at it, or at [`llms-full.txt`](../llms-full.txt), every page it links to in one file. Assistants that read documentation through [Context7](https://context7.com/) find the same pages as "SyncLane for .NET".
-- **`synclane mcp`**: the `synclane` command as tools the assistant can call, over the [Model Context Protocol](https://modelcontextprotocol.io/). The assistant drafts a recipe from your curl, checks it, and runs it for two pages, then fixes what the results say.
+- **`synclane mcp`**: the `synclane` command as tools the assistant can call, over the [Model Context Protocol](https://modelcontextprotocol.io/). The assistant drafts a recipe from your curl, checks it, runs it for two pages, and [rehearses](#rehearsing-the-recipe) it, then fixes what the results say.
 
-The assistant runs where it already runs, with your own account. SyncLane calls no AI service, needs no key of ours and opens no port: the assistant starts `synclane mcp` on your machine and talks to it over standard input and output.
+The assistant runs where it already runs, with your own account. SyncLane calls no AI service, needs no key of ours and opens no port, except on your machine's own loopback address while a rehearsal runs: the assistant starts `synclane mcp` on your machine and talks to it over standard input and output.
 
 ## Setting it up
 
@@ -1780,9 +1834,24 @@ The tools read and write recipes only in the folder the assistant starts the ser
 | `synclane_init` | `synclane init`: sends your curl once, writes a draft with a comment beside every guess, and returns it. | Yes, once, to the URL in the curl |
 | `synclane_check` | Reads a recipe file and names every problem with how to fix it. | No |
 | `synclane_test` | `synclane test`: runs the recipe for two pages without a database and reports the records' fields, whether the key is unique and whether paging works. A recipe that uses the owner's values (`{{owner.region}}`) takes them in `values`. | Yes, to the recipe's URL |
+| `synclane_rehearse` | `synclane rehearse`: runs the recipe through a year's worth of faults and says whether a record was lost, why, and what keeps it. | Only to the PostgreSQL you name |
 | `synclane_explain_error` | What a code such as `SL5106` means and how to fix it. | No |
 
 The tools run the same code as the commands, so they return what the commands print and nothing more: field names, counts and comments, never a record, a cursor, a URL's key or a credential. Most assistants ask you before they call a tool that reaches the network.
+
+## Rehearsing the recipe
+
+A recipe that reads two pages can still lose records in production, and an assistant cannot see that by reading it. `synclane_rehearse` [lives the recipe through a year's worth of faults](recipes.md#rehearsing-before-you-go-live) against a twin of the API and reports what was lost. The assistant changes what the report names and rehearses again until it passes; the verdict is SyncLane's, not the assistant's.
+
+It needs a PostgreSQL on which it may create databases, such as a local one. Name it in the server's environment, never in the conversation:
+
+```json
+"env": { "SYNCLANE_REHEARSAL_DB": "Host=localhost;Port=5433;Username=postgres" }
+```
+
+The tools that send requests cannot read that variable, so a curl in the conversation cannot carry it anywhere. Without it the other tools work as before.
+
+The tool lives one world, in 10 to 20 seconds, and up to a minute or two when it finds a loss, because some assistants stop a tool that takes long; it reports each step meanwhile. One world can go well by luck. Before the recipe goes live, run `synclane rehearse` yourself, which lives three.
 
 ## Keeping credentials out of the conversation
 
@@ -1871,7 +1940,7 @@ Give one, both or neither; a job's key and arguments, and the machine it runs on
 
 ## Without MCP
 
-Any assistant can write a recipe from [`llms.txt`](../llms.txt) and the guide alone. Run `synclane init` and `synclane test` yourself and paste their output back: it holds no data and no credential, by design, so it is safe to share.
+Any assistant can write a recipe from [`llms.txt`](../llms.txt) and the guide alone. Run `synclane init`, `synclane test` and `synclane rehearse` yourself and paste their output back: it holds no data and no credential, by design, so it is safe to share.
 
 
 ---
@@ -2056,7 +2125,7 @@ Recipes are checked when they are loaded, and every problem is reported at once.
 | `SL6017` | Unauthorized | The application refused the request: no token, an expired one, or a policy that does not accept it. A redirect counts as a refusal, since it is usually a login page. | Set `SYNCLANE_SERVER_BEARER` to a token the policy on `MapSyncLane` accepts. A mapping without authorization answers only its own machine: reach it through `kubectl port-forward` or `ssh -L`. |
 | `SL6018` | NotFound | The address answers, but not as SyncLane's monitor. | Give the prefix passed to `MapSyncLane`. If only one part is named, the application runs an older SyncLane without that endpoint: update its packages. |
 | `SL6019` | Unavailable | The application's answer is larger than 2 MB, more than a page of the monitor, so it was not read. | Check that the address is the prefix passed to `MapSyncLane`. |
-| `SL6020` | Configuration | `synclane rehearse` runs a recipe on a real PostgreSQL, and `SYNCLANE_REHEARSAL_DB` is not set. | Set it to the connection string of a server on which it may create databases, such as a local one. It creates its own and drops them afterwards. |
+| `SL6020` | Configuration | `synclane rehearse` runs a recipe on a real PostgreSQL, and `SYNCLANE_REHEARSAL_DB` is not set. | Set it to the connection string of a server on which it may create databases, such as a local one ([how to get one](recipes.md#rehearsing-before-you-go-live)). For an assistant, set it in the environment of `synclane mcp`. It creates its own and drops them afterwards. |
 | `SL6021` | Unavailable | The PostgreSQL server in `SYNCLANE_REHEARSAL_DB` cannot be used: it was not reached, the connection string cannot be read, it refused the user or the new database, or it takes only encrypted connections. The message says which, or names the SQLSTATE. | Check the server and the connection string. The user needs `CREATEDB`, and the server must be PostgreSQL 14 or newer itself, not a connection pooler. |
 | `SL6022` | Validation | `synclane rehearse` has no twin for the API this recipe describes: its window is written as dates without a time, and whether such a window includes its last day differs from one API to the next. | Write the window with a time if the API takes one (`window.format`). `synclane test` runs every recipe. |
 | `SL6023` | Validation | An option of `synclane rehearse` cannot be read. The message names it. | Give a length such as `90s`, `15m`, `1h` or `7d`, or the path of one field such as `'$.id'`, in quotes. |
@@ -2081,7 +2150,7 @@ Source: https://raw.githubusercontent.com/synclane-dev/synclane/main/src/SyncLan
 
 # synclane
 
-Turns a curl that works into a SyncLane recipe, and tests the recipe without a database.
+Turns a curl that works into a SyncLane recipe, tests the recipe without a database, and rehearses a year's worth of faults with it before it goes live.
 
 ```bash
 dotnet tool install --global SyncLane.Cli
@@ -2119,9 +2188,23 @@ It never prints record values, cursors or credentials. It exits with 1 when the 
 
 Credentials come from environment variables such as `SYNCLANE_EXAMPLE_SHOP_TOKEN`, or from a prompt that does not echo.
 
+## Rehearsing a recipe
+
+```bash
+export SYNCLANE_REHEARSAL_DB="Host=localhost;Username=postgres"
+synclane rehearse orders.jsonc --every 15m
+```
+
+`rehearse` runs the recipe with the real engine against a local twin of its API, on a clock that jumps, while records change under the reader, processes die and the API and the database go away. In about a minute it says:
+- whether a record was lost or left old;
+- why, if one was;
+- which setting or change to the recipe keeps it. A setting is named only after it was tried.
+
+It sends nothing to the real API and asks for no credential. It needs a PostgreSQL on which it may create databases; it drops them afterwards. It exits with 1 when a record was lost, so it can run in CI. How to read its report, and what passing does not say: [docs/recipes.md](https://github.com/synclane-dev/synclane/blob/main/docs/recipes.md#rehearsing-before-you-go-live).
+
 ## With an AI assistant
 
-`synclane mcp` serves `init`, `test` and a recipe check to an AI assistant over the Model Context Protocol, with the recipe guide, the JSON Schema and the error catalog. Add it to the assistant's MCP settings:
+`synclane mcp` serves `init`, `test`, `rehearse` and a recipe check to an AI assistant over the Model Context Protocol, with the recipe guide, the JSON Schema and the error catalog. Add it to the assistant's MCP settings:
 
 ```json
 { "mcpServers": { "synclane": { "command": "synclane", "args": ["mcp"] } } }
@@ -2129,7 +2212,7 @@ Credentials come from environment variables such as `SYNCLANE_EXAMPLE_SHOP_TOKEN
 
 With the .NET 10 SDK it runs without installing anything, as `"command": "dnx", "args": ["SyncLane.Cli", "--yes", "mcp"]`. It is listed in the MCP Registry as `io.github.synclane-dev/synclane`, and the "MCP Server" tab of this page gives the settings for VS Code and Visual Studio.
 
-It runs on your machine with your own assistant: no AI service is called and no port is opened. The tools work only in the folder the server starts in (or `--folder`), and return what the commands print: structure, never data or credentials. Write a token as `$NAME` in the curl and set the variable in the server's environment, so it never enters the conversation. Setup for several assistants: [docs/ai.md](https://github.com/synclane-dev/synclane/blob/main/docs/ai.md).
+It runs on your machine with your own assistant: no AI service is called and no port is opened, except on the loopback address while a rehearsal runs. The tools work only in the folder the server starts in (or `--folder`), and return what the commands print: structure, never data or credentials. Write a token as `$NAME` in the curl and set the variable in the server's environment, so it never enters the conversation. Setup for several assistants: [docs/ai.md](https://github.com/synclane-dev/synclane/blob/main/docs/ai.md).
 
 With `--server https://app.example.com/synclane` it also reads the monitor of a running application and answers "is something wrong?" (`synclane_status`), "why is this customer's data old?" (`synclane_owner`), "which jobs fail?" (`synclane_jobs`) and "what changed?" (`synclane_activity`). It sends only `GET`, takes its token from `SYNCLANE_SERVER_BEARER`, and leaves out error texts and owners' names unless `--include text` or `--include names` adds them. See [Asking about a running application](https://github.com/synclane-dev/synclane/blob/main/docs/ai.md#asking-about-a-running-application).
 
@@ -2193,12 +2276,12 @@ SyncLane does not try to be a scheduler, a workflow engine or a data platform. H
 ```bash
 dotnet add package SyncLane
 dotnet add package SyncLane.Http             # recipes instead of handlers
-dotnet tool install --global SyncLane.Cli    # synclane init, test and mcp
+dotnet tool install --global SyncLane.Cli    # synclane init, test, rehearse and mcp
 ```
 
 ### With a recipe
 
-For an API that lists JSON records page by page, you write no request code. Give your AI assistant `synclane mcp` and a curl that works, and it writes the recipe, checks it and runs it for two pages ([docs/ai.md](docs/ai.md)); or run `synclane init` and `synclane test` yourself ([docs/recipes.md](docs/recipes.md#starting-from-a-curl)). Then:
+For an API that lists JSON records page by page, you write no request code. Give your AI assistant `synclane mcp` and a curl that works, and it writes the recipe, checks it and runs it for two pages ([docs/ai.md](docs/ai.md)); or run `synclane init` and `synclane test` yourself ([docs/recipes.md](docs/recipes.md#starting-from-a-curl)). `synclane rehearse` then puts the recipe through a year's worth of faults in about a minute, and says whether a record would be lost, why, and what keeps it ([docs/recipes.md](docs/recipes.md#rehearsing-before-you-go-live)). Then:
 
 ```csharp
 builder.Services.AddSyncLane(lane =>
