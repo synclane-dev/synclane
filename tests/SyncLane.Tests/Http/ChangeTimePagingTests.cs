@@ -25,7 +25,7 @@ public class ChangeTimePagingTests
     public async Task Every_record_of_the_window_is_read_though_others_change_after_every_page(bool startIncluded, string format)
     {
         // Pairs that share a second, so that a page of three always ends between two of a pair. Some lie past the window.
-        var records = Enumerable.Range(0, 60).ToDictionary(n => n, n => Start.AddMinutes(1 + n / 2 * 60));
+        var records = Enumerable.Range(0, 60).ToDictionary(n => n, n => Start + TimeSpan.FromMinutes(1) + TimeSpan.FromHours(n / 2));
         var expected = records.Where(record => record.Value < End).Select(record => record.Key).ToList();
         var changed = new Queue<int>([0, 6, 12, 20, 30]);
         var seen = new HashSet<int>();
@@ -134,6 +134,8 @@ public class ChangeTimePagingTests
     [InlineData("1790812800", "iso8601")]
     [InlineData("null", "iso8601")]
     [InlineData("1790812800000", "unix")]
+    [InlineData("1e25", "unix")]
+    [InlineData("-1e25", "unixMilliseconds")]
     [InlineData("true", "unix")]
     public async Task A_change_time_that_can_be_read_two_ways_or_none_ends_the_job(string changed, string format)
     {

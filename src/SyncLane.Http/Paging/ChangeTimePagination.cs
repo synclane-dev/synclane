@@ -97,7 +97,7 @@ internal sealed class ChangeTimePagination(string recipe, string changedAt, Reco
 
         if (format is WindowFormat.Unix or WindowFormat.UnixMilliseconds && decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var number))
         {
-            var ticks = Math.Abs(number) < long.MaxValue / _step ? decimal.Truncate(number * _step) + DateTimeOffset.UnixEpoch.Ticks : -1;
+            var ticks = Math.Abs(number) < (decimal)long.MaxValue / _step ? decimal.Truncate(number * _step) + DateTimeOffset.UnixEpoch.Ticks : -1;
             if (ticks < _step || ticks > DateTimeOffset.MaxValue.Ticks)
                 return false;
 
