@@ -165,8 +165,8 @@ public sealed class RehearsalTests : IDisposable
         var twin = new Twin(recipe, Settings() with { Every = TimeSpan.FromDays(1) }, clock, seed: 1);
         clock.Start();
 
-        var first = await Task.Run(() => ReadAllAsync(twin, recipe, Start));
-        var second = await Task.Run(() => ReadAllAsync(twin, recipe, Start.AddHours(1)));
+        var first = (await Task.Run(() => ReadAllAsync(twin, recipe, Start))).Select(record => record.Id).ToList();
+        var second = (await Task.Run(() => ReadAllAsync(twin, recipe, Start.AddHours(1)))).Select(record => record.Id);
 
         var truth = twin.End().Records.Select(record => record.Id).ToHashSet();
         Assert.Equal(first.Count, first.Distinct().Count());
@@ -174,6 +174,29 @@ public sealed class RehearsalTests : IDisposable
         var missed = truth.Except(first).Count();
         Assert.True(skips ? missed > 50 : missed == 0, $"{missed} of {truth.Count} missed");
         Assert.True(truth.SetEquals(first.Union(second)), $"{truth.Except(first.Union(second)).Count()} never listed");
+    }
+
+    /// <summary>
+    /// A machine that is busy, or an answer that takes its time, leaves minutes between two pages, and the list goes on
+    /// changing. What a first window missed must still be in the second one, or right settings would be called wrong.
+    /// </summary>
+    [Theory(Timeout = 60_000)]
+    [InlineData("page")]
+    [InlineData("offset")]
+    public async Task A_slow_reader_still_finds_in_a_later_window_what_the_first_one_missed(string paging)
+    {
+        var recipe = Recipe(paging);
+        using var clock = await RehearsalClock.CreateAsync(Start);
+        var twin = new Twin(recipe, Settings() with { Every = TimeSpan.FromHours(1) }, clock, seed: 1);
+        clock.Start();
+
+        var first = await Task.Run(() => ReadAllAsync(twin, recipe, Start));
+        var second = await Task.Run(() => ReadAllAsync(twin, recipe, Start.AddHours(1), () => Task.Delay(TimeSpan.FromMinutes(5), clock)));
+
+        // What changed after the first window ended is in the second one for the first time, so a third one makes up for it.
+        var due = twin.End().Records.Where(record => record.ChangedAt < Start).Select(record => (record.Id, record.Version)).ToList();
+        var missed = due.Except(first.Union(second)).ToList();
+        Assert.True(missed.Count == 0, $"{missed.Count} of {due.Count} missed, such as {missed.FirstOrDefault()}");
     }
 
     [Theory(Timeout = 60_000)]
@@ -273,16 +296,19 @@ public sealed class RehearsalTests : IDisposable
 
         var exit = await Rehearse(Json(Paging("page"), lateBy: 60), asked, PostgresTest.ListenConnectionString);
 
+        // The whole report in the message: these worlds differ from one machine to the next, and the report says how.
         var said = _out.ToString();
+        void Says(string text) => Assert.True(said.Contains(text, StringComparison.Ordinal), $"Not said: {text}{Environment.NewLine}{said}{_error}");
+
         Assert.Equal(1, exit);
-        Assert.Contains("FAILED", said);
-        Assert.Contains("The API pages by number", said);
-        Assert.Contains("A change can show up in the list 60 s after", said);
-        Assert.Contains("A process froze with a page in hand", said);
+        Says("FAILED");
+        Says("The API pages by number");
+        Says("A change can show up in the list 60 s after");
+        Says("A process froze with a page in hand");
         Assert.DoesNotContain("A process or the API was interrupted", said);
-        Assert.Contains("Fix      overlap 15m instead of 0s and a version for each record. Tried in 3 worlds", said);
-        Assert.Contains("every: TimeSpan.FromMinutes(15), overlap: TimeSpan.FromMinutes(15))", said);
-        Assert.Contains("table => table.VersionedBy(\"$.updated_at\")", said);
+        Says("Fix      overlap 15m instead of 0s and a version for each record. Tried in 3 worlds");
+        Says("every: TimeSpan.FromMinutes(15), overlap: TimeSpan.FromMinutes(15))");
+        Says("table => table.VersionedBy(\"$.updated_at\")");
     }
 
     [Theory]
@@ -345,10 +371,10 @@ public sealed class RehearsalTests : IDisposable
     private static RehearsalSettings Settings() => new(
         TimeSpan.FromMinutes(15), TimeSpan.FromMinutes(15), TimeSpan.FromDays(1), RehearsalSettings.DefaultKey, RehearsalSettings.DefaultVersion) { Windows = 96 };
 
-    private static async Task<List<string>> ReadAllAsync(Twin twin, HttpRecipe recipe, DateTimeOffset until)
+    private static async Task<List<(string Id, int Version)>> ReadAllAsync(Twin twin, HttpRecipe recipe, DateTimeOffset until, Func<Task>? betweenPages = null)
     {
         var paging = recipe.Pagination!;
-        var ids = new List<string>();
+        var records = new List<(string Id, int Version)>();
         var place = paging.Type == PaginationType.Cursor ? null : paging.Type == PaginationType.Page ? "1" : "0";
 
         // Sequential: each page says where the next one is.
@@ -362,8 +388,9 @@ public sealed class RehearsalTests : IDisposable
                 continue;
 
             using var answer = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-            var page = answer.RootElement.GetProperty("data").GetProperty("items").EnumerateArray().Select(item => item.GetProperty("id").GetString()!).ToList();
-            ids.AddRange(page);
+            var page = answer.RootElement.GetProperty("data").GetProperty("items").EnumerateArray()
+                .Select(item => (item.GetProperty("id").GetString()!, item.GetProperty(Twin.VersionField).GetInt32())).ToList();
+            records.AddRange(page);
             place = paging.Type switch
             {
                 PaginationType.Cursor => answer.RootElement.GetProperty("next").GetString(),
@@ -372,7 +399,10 @@ public sealed class RehearsalTests : IDisposable
                 _ => $"{int.Parse(place!) + page.Count}"
             };
             if (place is null)
-                return ids;
+                return records;
+
+            if (betweenPages is not null)
+                await betweenPages();
         }
     }
 

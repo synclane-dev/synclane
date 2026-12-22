@@ -46,17 +46,13 @@ internal sealed class TwinRecords
         _late[record.Index] = (null, visible);
     }
 
-    /// <summary>Changes one record, most often a recent one.</summary>
-    public void ChangeAny(DateTimeOffset at, Random random)
-    {
-        if (Any(random, _ => true) is { } record)
-            Change(record, at);
-    }
+    /// <summary>One record that can change, most often a recent one.</summary>
+    public TwinRecord? Any(Random random) => Any(random, DateTimeOffset.MaxValue);
 
-    /// <summary>Changes one record that had not changed since <paramref name="at"/>, and the list shows it only at <paramref name="visible"/>.</summary>
-    public bool ChangeLate(DateTimeOffset at, DateTimeOffset visible, Random random)
+    /// <summary>Changes one record that had not changed since <paramref name="before"/>, and the list shows it only at <paramref name="visible"/>.</summary>
+    public bool ChangeLate(DateTimeOffset at, DateTimeOffset visible, DateTimeOffset before, Random random)
     {
-        if (Any(random, record => record.ChangedAt < at) is not { } old)
+        if (Any(random, before) is not { } old)
             return false;
 
         _records[old.Index] = old with { Version = old.Version + 1, ChangedAt = Free(at) };
@@ -99,7 +95,7 @@ internal sealed class TwinRecords
                 .Select(entry => _late.TryGetValue(entry.Index, out var late) ? late.Shown! : _records[entry.Index])];
     }
 
-    private TwinRecord? Any(Random random, Func<TwinRecord, bool> fits)
+    private TwinRecord? Any(Random random, DateTimeOffset before)
     {
         // A few tries: near the end of a long world, many of the recent records have been struck.
         for (var tries = 0; tries < 20; tries++)
@@ -107,7 +103,7 @@ internal sealed class TwinRecords
             var record = _records[random.NextDouble() < RecentShare
                 ? _records.Count - 1 - random.Next(Math.Min(Recent, _records.Count))
                 : random.Next(_records.Count)];
-            if (!_struck.Contains(record.Index) && !_late.ContainsKey(record.Index) && fits(record))
+            if (!_struck.Contains(record.Index) && !_late.ContainsKey(record.Index) && record.ChangedAt < before)
                 return record;
         }
 
