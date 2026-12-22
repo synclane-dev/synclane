@@ -200,7 +200,8 @@ internal sealed partial class CompiledRecipe
         // Paging is checked only against a valid URL, because a next-page URL is compared with the recipe's host.
         var paginator = origin is null
             ? null
-            : PaginationCompiler.Compile(name, recipe.Pagination, origin, request.Query, auth?.SecretParam, errors);
+            : PaginationCompiler.Compile(name, recipe.Pagination, origin, request.Query, auth?.SecretParam,
+                placeholders.Any(found => found.Placeholder == Placeholders.WindowStart), recipe.Window?.Format ?? WindowFormat.Iso8601, errors);
 
         if (errors.Count > 0)
             return SyncResult<CompiledRecipe>.Failure(errors);

@@ -35,7 +35,7 @@ internal static class RequestRenderer
         string? requestId = null;
         string Value(string name) => name switch
         {
-            Placeholders.WindowStart => Format(job.WindowStart!.Value, recipe.WindowFormat),
+            Placeholders.WindowStart => Format(page.WindowStart ?? job.WindowStart!.Value, recipe.WindowFormat),
             Placeholders.WindowEnd => Format(job.WindowEnd!.Value, recipe.WindowFormat),
             Placeholders.OwnerKey => job.Owner,
             Placeholders.RequestId => requestId ??= Guid.NewGuid().ToString("D"),

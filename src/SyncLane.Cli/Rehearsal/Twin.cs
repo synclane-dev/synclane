@@ -68,6 +68,9 @@ internal sealed partial class Twin
     /// <summary>Where a record was when its page was read, for a cursor made of the last record: it goes on from there, even if the record has changed since.</summary>
     private readonly Dictionary<(DateTimeOffset From, DateTimeOffset To, string Cursor), DateTimeOffset> _places = [];
 
+    /// <summary>For a list read by change time: the times of the last page of each window, between which its next page starts.</summary>
+    private readonly Dictionary<Reading, (DateTimeOffset First, DateTimeOffset Last)> _pages = [];
+
     /// <summary>The windows that are being read by number, and how many records of each the reader has behind it.</summary>
     private readonly Dictionary<Reading, int> _reading = [];
     private int _runs;
@@ -202,7 +205,7 @@ internal sealed partial class Twin
         var paging = _recipe.Pagination;
         var size = paging is null ? int.MaxValue - 1 : paging.Size ?? LargestPage;
         var byLink = paging?.Type is PaginationType.NextUrl or PaginationType.LinkHeader;
-        var place = paging is null ? null : Parameter(request.RequestUri!, byLink ? AfterParam : paging.Param!);
+        var place = paging is null ? null : Parameter(request.RequestUri!, byLink ? AfterParam : paging.Param);
         var skip = paging?.Type switch
         {
             PaginationType.Page when place is not null => (int.Parse(place, CultureInfo.InvariantCulture) - (paging.Start ?? 1)) * size,
@@ -215,6 +218,10 @@ internal sealed partial class Twin
             _runs++;
 
         var window = new Reading(from, to, _runs);
+        var byTime = paging?.Type == PaginationType.ChangeTime;
+        if (byTime)
+            window = Continued(window);
+
         if (byCursor && place is not null)
             from = (paging!.FromLastRecord is null ? Marked(place) : _places[(window.From, window.To, place)]).AddTicks(1);
 
@@ -240,7 +247,12 @@ internal sealed partial class Twin
             answer = root;
         }
 
-        if (paging?.FromLastRecord is { } property && records.Count > 0)
+        if (byTime && more)
+            _pages[window] = (records[0].ChangedAt, records[^1].ChangedAt);
+        else
+            _pages.Remove(window);
+
+        if (paging is { Type: PaginationType.Cursor, FromLastRecord: { } property } && records.Count > 0)
             _places[(window.From, window.To, list[^1]![property]!.ToString())] = records[^1].ChangedAt;
 
         if (more && paging?.Type is PaginationType.Page or PaginationType.Offset)
@@ -249,7 +261,7 @@ internal sealed partial class Twin
             _reading.Remove(window);
 
         // Nothing tells some recipes which page is the last, so they ask on until one is empty.
-        var asksOn = paging is { Type: PaginationType.Page, Size: null } or { FromLastRecord: not null, HasMore: null } && records.Count > 0;
+        var asksOn = paging is { Type: PaginationType.Page, Size: null } or { Type: PaginationType.Cursor, FromLastRecord: not null, HasMore: null } && records.Count > 0;
 
         _answered = now;
         _standsUntil = more || asksOn ? now + BetweenPages : default;
@@ -263,6 +275,18 @@ internal sealed partial class Twin
             response.Headers.TryAddWithoutValidation("Link", $"<{NextUrl(request.RequestUri!, records[^1])}>; rel=\"next\"");
 
         return (response, records);
+    }
+
+    /// <summary>The window whose last page this request goes on from, or else the request's own: by change time, each page has a start of its own.</summary>
+    private Reading Continued(Reading request)
+    {
+        foreach (var (window, (first, last)) in _pages)
+        {
+            if (window.To == request.To && first <= request.From && request.From < last)
+                return window;
+        }
+
+        return request;
     }
 
     /// <summary>A place in the list that no change moves: right after this record, where it is now.</summary>
@@ -279,7 +303,7 @@ internal sealed partial class Twin
         return $"{request.GetLeftPart(UriPartial.Path)}?{string.Join('&', kept.Append($"{AfterParam}={Mark(last)}"))}";
     }
 
-    private static string? Parameter(Uri url, string name) => url.Query.TrimStart('?').Split('&').Select(pair => pair.Split('=', 2))
+    private static string? Parameter(Uri url, string? name) => url.Query.TrimStart('?').Split('&').Select(pair => pair.Split('=', 2))
         .Where(pair => Uri.UnescapeDataString(pair[0]) == name).Select(pair => Uri.UnescapeDataString(pair[^1])).FirstOrDefault();
 
     /// <summary>The records no window before this one has listed.</summary>
@@ -371,7 +395,7 @@ internal sealed partial class Twin
         Put(written, _settings.KeyedBy, record.Id);
         Put(written, _settings.VersionedBy ?? RehearsalSettings.DefaultVersion, record.ChangedAt.ToString("O", CultureInfo.InvariantCulture));
         if (_recipe.Pagination?.FromLastRecord is { } property && !written.ContainsKey(property))
-            written[property] = record.Id;
+            written[property] = _recipe.Pagination.Type == PaginationType.ChangeTime ? record.ChangedAt.ToString("O", CultureInfo.InvariantCulture) : record.Id;
 
         return written;
     }

@@ -100,14 +100,16 @@
             "offset",
             "cursor",
             "nextUrl",
-            "linkHeader"
+            "linkHeader",
+            "changeTime"
           ],
           "enumDescriptions": [
             "A page number in a query parameter: 1, 2, 3.",
             "A record offset in a query parameter: 0, 100, 200.",
             "A token from the answer, sent back in a query parameter.",
             "The full URL of the next page, in the answer.",
-            "The URL of the next page in the \u0060Link\u0060 header, with \u0060rel=\u0022next\u0022\u0060."
+            "The URL of the next page in the \u0060Link\u0060 header, with \u0060rel=\u0022next\u0022\u0060.",
+            "No page at all: the next request is the same one with \u0060{{window.start}}\u0060 moved to when the last record changed. For a list the API sorts by that time, oldest first. Records that change while it is read hide no others, and the job stops at its window\u0027s end even when the API takes only a start."
           ]
         },
         "param": {
@@ -119,7 +121,7 @@
           "type": "integer"
         },
         "size": {
-          "description": "Records per page. With Page a shorter page is the last one, which saves a request; without it the last page is the first empty one. Required for Offset.",
+          "description": "Records per page. With Page a shorter page is the last one, which saves a request; without it the last page is the first empty one. Required for Offset. With ChangeTime a shorter page is the last one too, unless HasMore says otherwise.",
           "type": "integer"
         },
         "sizeParam": {
@@ -131,11 +133,11 @@
           "type": "string"
         },
         "fromLastRecord": {
-          "description": "For Cursor: take the cursor from this property of the page\u0027s last record instead, such as \u0060id\u0060.",
+          "description": "For Cursor: take the cursor from this property of the page\u0027s last record instead, such as \u0060id\u0060. For ChangeTime: the property that holds when a record last changed, such as \u0060updated_at\u0060.",
           "type": "string"
         },
         "hasMore": {
-          "description": "For Cursor: a boolean in the answer that is \u0060false\u0060 on the last page, such as \u0060$.has_more\u0060.",
+          "description": "For Cursor and ChangeTime: a boolean in the answer that is \u0060false\u0060 on the last page, such as \u0060$.has_more\u0060.",
           "type": "string"
         },
         "order": {

@@ -73,7 +73,7 @@ How the rows translate:
 | Use a **recipe** when | Use a **handler** when |
 | --- | --- |
 | The API returns JSON records page by page, and you only fetch them and store them. | A page needs business logic: several calls, a report to request and wait for, a GraphQL query, an SDK or client the project already has. |
-| Paging is by page number, offset, cursor, next URL or `Link` header. | Records must be transformed or validated with the project's rules before they are stored. |
+| Paging is by page number, offset, cursor, next URL, `Link` header, or by asking again from when the last record changed. | Records must be transformed or validated with the project's rules before they are stored. |
 | Authentication is bearer, basic, an API key, OAuth 2.0 or a request signer. | The data goes to several tables in one transaction. |
 
 Decide per row of [the inventory](#1-what-the-project-does-today) and write the decision into it. A row with any rule, mapping or side effect is a handler: the rule stays in the project's code and the handler calls it. A recipe is a JSON file; [Recipes](recipes.md) describes every part, and `synclane init` writes one from a curl that works ([with an AI assistant](ai.md)). A handler is a class with one method. One queue can mix both: each job type chooses.
@@ -600,7 +600,7 @@ The gates of [section 5](#5-prove-it), shorter: the project's tests pass unchang
 | Inserting records | A page that runs twice duplicates them. | Upsert by the record's id. |
 | `overlap` shorter than the delay the API's documentation states for changes to show up | A change that appears after its window was read is never read, unless it changes again. Nothing fails; the record stays old. | `overlap` at least the delay, and the delay in the recipe's `window.lateBy`. |
 | `overlap` shorter than `every` on an API that pages by number or offset | A record that changes while a window is read moves the later ones up, and one is skipped for good. Nothing fails. | `overlap` at least `every`. |
-| A recipe that pages by number or offset and sends `{{window.start}}` without `{{window.end}}` | History is read once, from the first page to the last: a record that changes meanwhile hides another for good. Every slice also reads everything up to the present. A warning at start-up says so. | Send `{{window.end}}` when the API takes an end; otherwise page by a cursor if it has one ([Pagination](recipes.md#pagination)). |
+| A recipe that pages by number or offset and sends `{{window.start}}` without `{{window.end}}` | History is read once, from the first page to the last: a record that changes meanwhile hides another for good. Every slice also reads everything up to the present. A warning at start-up says so. | Send `{{window.end}}` when the API takes an end; otherwise page by [`changeTime`](recipes.md#paging-by-change-time) when the list can be sorted by when records changed, oldest first, or by a cursor if it has one. |
 | A slice that takes hours for the biggest owner | A failure late in the slice repeats most of it. | A slice that finishes in minutes at the API's rate. |
 | Looping over all pages in one handler call | Nothing is saved until the end; a crash starts over. | Return after one page. |
 | A budget declared only in the worker | The web process's calls do not count against the limit. | The same `AddBudget` in every process that calls the API. |

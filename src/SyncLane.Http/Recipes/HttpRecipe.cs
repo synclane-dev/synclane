@@ -163,7 +163,8 @@ public sealed record HttpRecipePagination
 
     /// <summary>
     /// Records per page. With <see cref="PaginationType.Page"/> a shorter page is the last one, which saves a request;
-    /// without it the last page is the first empty one. Required for <see cref="PaginationType.Offset"/>.
+    /// without it the last page is the first empty one. Required for <see cref="PaginationType.Offset"/>. With
+    /// <see cref="PaginationType.ChangeTime"/> a shorter page is the last one too, unless <see cref="HasMore"/> says otherwise.
     /// </summary>
     public int? Size { get; init; }
 
@@ -176,10 +177,11 @@ public sealed record HttpRecipePagination
     /// </summary>
     public string? From { get; init; }
 
-    /// <summary>For <see cref="PaginationType.Cursor"/>: take the cursor from this property of the page's last record instead, such as <c>id</c>.</summary>
+    /// <summary>For <see cref="PaginationType.Cursor"/>: take the cursor from this property of the page's last record instead, such as <c>id</c>.
+    /// For <see cref="PaginationType.ChangeTime"/>: the property that holds when a record last changed, such as <c>updated_at</c>.</summary>
     public string? FromLastRecord { get; init; }
 
-    /// <summary>For <see cref="PaginationType.Cursor"/>: a boolean in the answer that is <c>false</c> on the last page, such as <c>$.has_more</c>.</summary>
+    /// <summary>For <see cref="PaginationType.Cursor"/> and <see cref="PaginationType.ChangeTime"/>: a boolean in the answer that is <c>false</c> on the last page, such as <c>$.has_more</c>.</summary>
     public string? HasMore { get; init; }
 
     /// <summary>
@@ -437,7 +439,15 @@ public enum PaginationType
 
     /// <summary>The URL of the next page in the <c>Link</c> header, with <c>rel="next"</c>.</summary>
     [JsonStringEnumMemberName("linkHeader")]
-    LinkHeader
+    LinkHeader,
+
+    /// <summary>
+    /// No page at all: the next request is the same one with <c>{{window.start}}</c> moved to when the last record changed.
+    /// For a list the API sorts by that time, oldest first. Records that change while it is read hide no others, and the
+    /// job stops at its window's end even when the API takes only a start.
+    /// </summary>
+    [JsonStringEnumMemberName("changeTime")]
+    ChangeTime
 }
 
 /// <summary>The direction in which the numbered pages of a window that is read once are read.</summary>

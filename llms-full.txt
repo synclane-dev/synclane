@@ -92,7 +92,7 @@ How the rows translate:
 | Use a **recipe** when | Use a **handler** when |
 | --- | --- |
 | The API returns JSON records page by page, and you only fetch them and store them. | A page needs business logic: several calls, a report to request and wait for, a GraphQL query, an SDK or client the project already has. |
-| Paging is by page number, offset, cursor, next URL or `Link` header. | Records must be transformed or validated with the project's rules before they are stored. |
+| Paging is by page number, offset, cursor, next URL, `Link` header, or by asking again from when the last record changed. | Records must be transformed or validated with the project's rules before they are stored. |
 | Authentication is bearer, basic, an API key, OAuth 2.0 or a request signer. | The data goes to several tables in one transaction. |
 
 Decide per row of [the inventory](#1-what-the-project-does-today) and write the decision into it. A row with any rule, mapping or side effect is a handler: the rule stays in the project's code and the handler calls it. A recipe is a JSON file; [Recipes](recipes.md) describes every part, and `synclane init` writes one from a curl that works ([with an AI assistant](ai.md)). A handler is a class with one method. One queue can mix both: each job type chooses.
@@ -619,7 +619,7 @@ The gates of [section 5](#5-prove-it), shorter: the project's tests pass unchang
 | Inserting records | A page that runs twice duplicates them. | Upsert by the record's id. |
 | `overlap` shorter than the delay the API's documentation states for changes to show up | A change that appears after its window was read is never read, unless it changes again. Nothing fails; the record stays old. | `overlap` at least the delay, and the delay in the recipe's `window.lateBy`. |
 | `overlap` shorter than `every` on an API that pages by number or offset | A record that changes while a window is read moves the later ones up, and one is skipped for good. Nothing fails. | `overlap` at least `every`. |
-| A recipe that pages by number or offset and sends `{{window.start}}` without `{{window.end}}` | History is read once, from the first page to the last: a record that changes meanwhile hides another for good. Every slice also reads everything up to the present. A warning at start-up says so. | Send `{{window.end}}` when the API takes an end; otherwise page by a cursor if it has one ([Pagination](recipes.md#pagination)). |
+| A recipe that pages by number or offset and sends `{{window.start}}` without `{{window.end}}` | History is read once, from the first page to the last: a record that changes meanwhile hides another for good. Every slice also reads everything up to the present. A warning at start-up says so. | Send `{{window.end}}` when the API takes an end; otherwise page by [`changeTime`](recipes.md#paging-by-change-time) when the list can be sorted by when records changed, oldest first, or by a cursor if it has one. |
 | A slice that takes hours for the biggest owner | A failure late in the slice repeats most of it. | A slice that finishes in minutes at the API's rate. |
 | Looping over all pages in one handler call | Nothing is saved until the end; a crash starts over. | Return after one page. |
 | A budget declared only in the worker | The web process's calls do not count against the limit. | The same `AddBudget` in every process that calls the API. |
@@ -1014,7 +1014,7 @@ When a job reads forwards and an attempt fails after it saved a page, it starts 
 
 **A next page given as a URL can hold a page number too.** Look at one: if it says `page=2`, records are skipped as described above, and `nextUrl` and `linkHeader` cannot read backwards. Write such a recipe with `page` instead, and send `{{window.end}}` if the API takes it.
 
-**A recipe that sends `{{window.start}}` only** gets everything from there to the present, on every slice of history: a year in slices of a day asks for the last day 365 times. Send `{{window.end}}` when the API takes one. When it does not and the recipe pages by a cursor, make `slice` as long as `horizon`, so history is asked for once, by one job. Not with `page` or `offset`: each slice then reads what the ones before it skipped, all but the oldest, so fewer slices lose more.
+**A recipe that sends `{{window.start}}` only** gets everything from there to the present, on every slice of history: a year in slices of a day asks for the last day 365 times. Send `{{window.end}}` when the API takes one. When it does not, page by `changeTime` if the list can be sorted by when records changed: each slice then stops where the next one begins. Otherwise, with a cursor, make `slice` as long as `horizon`, so history is asked for once, by one job. Not with `page` or `offset`: each slice then reads what the ones before it skipped, all but the oldest, so fewer slices lose more.
 
 | Type | For APIs that | Fields | Last page |
 | --- | --- | --- | --- |
@@ -1023,6 +1023,7 @@ When a job reads forwards and an attempt fails after it saved a page, it starts 
 | `cursor` | return a token to send back: `?cursor=abc` | `param` (required); `from` (a path in the answer) or `fromLastRecord` (a property of the last record); `hasMore`, `size`, `sizeParam` | No token, or `hasMore` is `false`. |
 | `nextUrl` | return the next page's full URL in the body | `from` (required) | No URL. |
 | `linkHeader` | return it in a `Link` header with `rel="next"` | none | No `next` link. |
+| `changeTime` | take a start (`?updated_since=…`) and sort by change time, oldest first | `fromLastRecord` (required, the property with that time); `size` or `hasMore` (one is required), `sizeParam` | `hasMore` is `false`; without it, the first page shorter than `size`; or a page that passes the window's end. |
 
 ```jsonc
 // A page number and a page size:
@@ -1035,12 +1036,34 @@ When a job reads forwards and an attempt fails after it saved a page, it starts 
 "pagination": { "type": "nextUrl", "from": "$.links.next" }
 ```
 
+### Paging by change time
+
+Many lists take "changed since" and page only by number. When such a list can be sorted by change time, oldest first, leave the page number out: ask for the first page again and again, each time from where the last record left off.
+
+```jsonc
+"request": {
+  "url": "https://api.example.com/orders",
+  "query": { "updated_since": "{{window.start}}", "sort": "updated_at", "direction": "asc" }
+},
+"pagination": { "type": "changeTime", "fromLastRecord": "updated_at", "size": 100, "sizeParam": "per_page" }
+```
+
+The next request is the same one with `{{window.start}}` moved to when the page's last record changed, wherever the recipe writes it: in the query, in a filter or in the body.
+
+- **Nothing is skipped when records change meanwhile.** No request names a place in the list, so it does not matter that places change. A changed record moves to a later page.
+- **No end is needed.** The job stops at its window's end by itself, so a slice does not read everything up to now. Send `{{window.end}}` too if the API takes it.
+- **A few records come twice.** Each page starts just before the last record's time (a second, or a millisecond with `unixMilliseconds`), so that records of the same moment are not lost between two pages. Sinks allow for it.
+- **The order is checked.** A page that is not sorted by that time, oldest first, abandons the job before anything is written (`SL5134`): in any other order records would be skipped in silence.
+- **Times need a zone.** `2026-10-01T09:00:00Z` and `2026-10-01T09:00:00+03:00` are read; without a zone the job is abandoned (`SL5116`), since a wrong guess would skip hours. With `window.format` `unix` or `unixMilliseconds`, numbers are read in that unit. `date` is refused, as a page can end within a day.
+
+It cannot be used when more records can change in one second than fit in a page, as an import that touches every order does: the start could not move on, and the job is abandoned instead of skipping any (`SL5135`). Set `size` to the most the API gives; if that is still too few, page by a cursor, or by number with `{{window.end}}`. `size` must also be what the API really returns, as with `page`: when it silently gives fewer, the first page looks like the last.
+
 A field that does not apply to the type is an error (`SL5017`), as is a paging parameter that is also set in `request.query`.
 
 Paging is guarded against the usual ways it goes wrong:
 
 - **A host the recipe does not name.** A next URL, from the body, the `Link` header or a cursor someone edited in the table, must have the recipe's scheme, host and port. Otherwise it is not called and the job is abandoned (`SL5114`). Relative URLs are read against the request that returned them.
-- **A loop.** An answer that points to the page just read stops the job (`SL5117`). With `page` and `offset`, a job stops when it needs a page past number `MaxPagesPerJob` (default 1,000; `SL5118`), which catches an API that ignores the page parameter.
+- **A loop.** An answer that points to the page just read stops the job (`SL5117`), and so does a `changeTime` page that leads no further (`SL5135`). With `page` and `offset`, a job stops when it needs a page past number `MaxPagesPerJob` (default 1,000; `SL5118`), which catches an API that ignores the page parameter.
 - **A change of recipe halfway.** A cursor the pagination cannot read abandons the job instead of guessing (`SL5115`).
 
 The next cursor is worked out before the sink runs, so a page whose next step cannot be followed is not written.
@@ -1453,14 +1476,16 @@ Source: https://raw.githubusercontent.com/synclane-dev/synclane/main/schemas/rec
             "offset",
             "cursor",
             "nextUrl",
-            "linkHeader"
+            "linkHeader",
+            "changeTime"
           ],
           "enumDescriptions": [
             "A page number in a query parameter: 1, 2, 3.",
             "A record offset in a query parameter: 0, 100, 200.",
             "A token from the answer, sent back in a query parameter.",
             "The full URL of the next page, in the answer.",
-            "The URL of the next page in the \u0060Link\u0060 header, with \u0060rel=\u0022next\u0022\u0060."
+            "The URL of the next page in the \u0060Link\u0060 header, with \u0060rel=\u0022next\u0022\u0060.",
+            "No page at all: the next request is the same one with \u0060{{window.start}}\u0060 moved to when the last record changed. For a list the API sorts by that time, oldest first. Records that change while it is read hide no others, and the job stops at its window\u0027s end even when the API takes only a start."
           ]
         },
         "param": {
@@ -1472,7 +1497,7 @@ Source: https://raw.githubusercontent.com/synclane-dev/synclane/main/schemas/rec
           "type": "integer"
         },
         "size": {
-          "description": "Records per page. With Page a shorter page is the last one, which saves a request; without it the last page is the first empty one. Required for Offset.",
+          "description": "Records per page. With Page a shorter page is the last one, which saves a request; without it the last page is the first empty one. Required for Offset. With ChangeTime a shorter page is the last one too, unless HasMore says otherwise.",
           "type": "integer"
         },
         "sizeParam": {
@@ -1484,11 +1509,11 @@ Source: https://raw.githubusercontent.com/synclane-dev/synclane/main/schemas/rec
           "type": "string"
         },
         "fromLastRecord": {
-          "description": "For Cursor: take the cursor from this property of the page\u0027s last record instead, such as \u0060id\u0060.",
+          "description": "For Cursor: take the cursor from this property of the page\u0027s last record instead, such as \u0060id\u0060. For ChangeTime: the property that holds when a record last changed, such as \u0060updated_at\u0060.",
           "type": "string"
         },
         "hasMore": {
-          "description": "For Cursor: a boolean in the answer that is \u0060false\u0060 on the last page, such as \u0060$.has_more\u0060.",
+          "description": "For Cursor and ChangeTime: a boolean in the answer that is \u0060false\u0060 on the last page, such as \u0060$.has_more\u0060.",
           "type": "string"
         },
         "order": {
@@ -1998,6 +2023,8 @@ Recipes are checked when they are loaded, and every problem is reported at once.
 | `SL5131` | Validation | A sink failed a scenario of `SinkConformance.CheckAsync`: a page written again, a page with changed records, duplicates in a page, an older copy after a newer one, or the same key under two owners left the wrong records stored. Reported by the check, never at run time. | Write by key (`RecordIdentity` helps), replace a record only with a version that is not lower, and keep owners apart. |
 | `SL5132` | Configuration | The recipe uses `{{owner.<value>}}` and the job's owner has no value of that name. Nothing was sent; the job is abandoned. The message names the value, never shows another. | Give the owner the value in `JobOwner.Values` from the owner source, then requeue the job. |
 | `SL5133` | Configuration | The host made from the owner's values is not in the recipe's `request.hosts`, or is not a host name at all, for example a value with a `/`, `@` or `:`. Nothing was sent; the job is abandoned. | Correct the owner's value. If the API really uses that host, add it to `request.hosts`. |
+| `SL5134` | Configuration | A recipe with `changeTime` paging got a page that is not sorted by the property in `fromLastRecord`, oldest first. Going on from its last record would skip others. Nothing was written; the job is abandoned. | Ask the API for that order in `request.query`, such as `sort=updated_at&direction=asc`. If it has none, use another [pagination type](recipes.md#pagination). |
+| `SL5135` | Configuration | A recipe with `changeTime` paging got a full page, and the next one would start no later. Every record of the page changed in the same second, or the API ignores the parameter with `{{window.start}}`. The job is abandoned. | Check the parameter. Raise `pagination.size` to the most the API gives. If more records than that can change in one second, page by a cursor, or by number with `{{window.end}}`. |
 
 ## Errors that are not on this page
 
@@ -2832,7 +2859,7 @@ You declare each job type as one of two kinds.
 - `initial` jobs that cover the range from the horizon to today in slices, newest first. Each slice is read once.
 - If `every` is set: one `recurring` job per period whose window starts where coverage ends (minus `overlap`) and ends at the time of planning. When the API pages by number or offset, set `overlap` to at least `every`: records that change while a window is read move the ones after them, and only a second read finds the one skipped. A recipe that does so with less logs a warning at start-up. With such an overlap, a window planned late is read twice as well: a slow page, a rate budget's pause or a restart makes the next window longer than the overlap, so the window after it reaches back to where that one's new part began. Once: the window that reads it again is new for only a period.
 - A recurring window longer than a slice (and the overlap) is cut into parts at multiples of `slice` since 1970, newest first: the first window of a new owner, which starts at midnight, or the one after an outage. A slice is the most one job should read, so a window that grew past it would otherwise run into the page limit, be given up, and hand the same window to the next one. Like history, the older parts are read once.
-- A recipe that pages by number or offset reads a window that is read once from the last page to the first, so that records changing meanwhile make it skip none. For that it must send `{{window.end}}`; one that does not logs a warning at start-up ([Pagination](recipes.md#pagination)).
+- A recipe that pages by number or offset reads a window that is read once from the last page to the first, so that records changing meanwhile make it skip none. For that it must send `{{window.end}}`; one that does not logs a warning at start-up, and pages better by `changeTime` ([Pagination](recipes.md#pagination)).
 
 ```
 today    = midnight UTC of the current day

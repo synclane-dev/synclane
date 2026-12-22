@@ -345,7 +345,7 @@ When a job reads forwards and an attempt fails after it saved a page, it starts 
 
 **A next page given as a URL can hold a page number too.** Look at one: if it says `page=2`, records are skipped as described above, and `nextUrl` and `linkHeader` cannot read backwards. Write such a recipe with `page` instead, and send `{{window.end}}` if the API takes it.
 
-**A recipe that sends `{{window.start}}` only** gets everything from there to the present, on every slice of history: a year in slices of a day asks for the last day 365 times. Send `{{window.end}}` when the API takes one. When it does not and the recipe pages by a cursor, make `slice` as long as `horizon`, so history is asked for once, by one job. Not with `page` or `offset`: each slice then reads what the ones before it skipped, all but the oldest, so fewer slices lose more.
+**A recipe that sends `{{window.start}}` only** gets everything from there to the present, on every slice of history: a year in slices of a day asks for the last day 365 times. Send `{{window.end}}` when the API takes one. When it does not, page by `changeTime` if the list can be sorted by when records changed: each slice then stops where the next one begins. Otherwise, with a cursor, make `slice` as long as `horizon`, so history is asked for once, by one job. Not with `page` or `offset`: each slice then reads what the ones before it skipped, all but the oldest, so fewer slices lose more.
 
 | Type | For APIs that | Fields | Last page |
 | --- | --- | --- | --- |
@@ -354,6 +354,7 @@ When a job reads forwards and an attempt fails after it saved a page, it starts 
 | `cursor` | return a token to send back: `?cursor=abc` | `param` (required); `from` (a path in the answer) or `fromLastRecord` (a property of the last record); `hasMore`, `size`, `sizeParam` | No token, or `hasMore` is `false`. |
 | `nextUrl` | return the next page's full URL in the body | `from` (required) | No URL. |
 | `linkHeader` | return it in a `Link` header with `rel="next"` | none | No `next` link. |
+| `changeTime` | take a start (`?updated_since=…`) and sort by change time, oldest first | `fromLastRecord` (required, the property with that time); `size` or `hasMore` (one is required), `sizeParam` | `hasMore` is `false`; without it, the first page shorter than `size`; or a page that passes the window's end. |
 
 ```jsonc
 // A page number and a page size:
@@ -366,12 +367,34 @@ When a job reads forwards and an attempt fails after it saved a page, it starts 
 "pagination": { "type": "nextUrl", "from": "$.links.next" }
 ```
 
+### Paging by change time
+
+Many lists take "changed since" and page only by number. When such a list can be sorted by change time, oldest first, leave the page number out: ask for the first page again and again, each time from where the last record left off.
+
+```jsonc
+"request": {
+  "url": "https://api.example.com/orders",
+  "query": { "updated_since": "{{window.start}}", "sort": "updated_at", "direction": "asc" }
+},
+"pagination": { "type": "changeTime", "fromLastRecord": "updated_at", "size": 100, "sizeParam": "per_page" }
+```
+
+The next request is the same one with `{{window.start}}` moved to when the page's last record changed, wherever the recipe writes it: in the query, in a filter or in the body.
+
+- **Nothing is skipped when records change meanwhile.** No request names a place in the list, so it does not matter that places change. A changed record moves to a later page.
+- **No end is needed.** The job stops at its window's end by itself, so a slice does not read everything up to now. Send `{{window.end}}` too if the API takes it.
+- **A few records come twice.** Each page starts just before the last record's time (a second, or a millisecond with `unixMilliseconds`), so that records of the same moment are not lost between two pages. Sinks allow for it.
+- **The order is checked.** A page that is not sorted by that time, oldest first, abandons the job before anything is written (`SL5134`): in any other order records would be skipped in silence.
+- **Times need a zone.** `2026-10-01T09:00:00Z` and `2026-10-01T09:00:00+03:00` are read; without a zone the job is abandoned (`SL5116`), since a wrong guess would skip hours. With `window.format` `unix` or `unixMilliseconds`, numbers are read in that unit. `date` is refused, as a page can end within a day.
+
+It cannot be used when more records can change in one second than fit in a page, as an import that touches every order does: the start could not move on, and the job is abandoned instead of skipping any (`SL5135`). Set `size` to the most the API gives; if that is still too few, page by a cursor, or by number with `{{window.end}}`. `size` must also be what the API really returns, as with `page`: when it silently gives fewer, the first page looks like the last.
+
 A field that does not apply to the type is an error (`SL5017`), as is a paging parameter that is also set in `request.query`.
 
 Paging is guarded against the usual ways it goes wrong:
 
 - **A host the recipe does not name.** A next URL, from the body, the `Link` header or a cursor someone edited in the table, must have the recipe's scheme, host and port. Otherwise it is not called and the job is abandoned (`SL5114`). Relative URLs are read against the request that returned them.
-- **A loop.** An answer that points to the page just read stops the job (`SL5117`). With `page` and `offset`, a job stops when it needs a page past number `MaxPagesPerJob` (default 1,000; `SL5118`), which catches an API that ignores the page parameter.
+- **A loop.** An answer that points to the page just read stops the job (`SL5117`), and so does a `changeTime` page that leads no further (`SL5135`). With `page` and `offset`, a job stops when it needs a page past number `MaxPagesPerJob` (default 1,000; `SL5118`), which catches an API that ignores the page parameter.
 - **A change of recipe halfway.** A cursor the pagination cannot read abandons the job instead of guessing (`SL5115`).
 
 The next cursor is worked out before the sink runs, so a page whose next step cannot be followed is not written.

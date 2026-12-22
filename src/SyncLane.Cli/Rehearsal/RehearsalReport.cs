@@ -81,7 +81,7 @@ internal sealed class RehearsalReport(HttpRecipe recipe, RehearsalSettings setti
                 output.WriteLine(recipe.Pagination!.Order == PageOrder.Forward
                     ? "         Leave \"order\": \"forward\" out of the recipe if the API allows it. SyncLane then reads history from the last page to the first, which skips nothing."
                     : "         Send {{window.end}} too if the API takes an end. SyncLane then reads history from the last page to the first, which skips nothing.");
-                output.WriteLine("         If the API can page by a cursor, that is right as well.");
+                output.WriteLine("         If the list can be sorted by when records changed, oldest first, type changeTime is right as well, and so is a cursor.");
             }
             else
             {
@@ -143,7 +143,7 @@ internal sealed class RehearsalReport(HttpRecipe recipe, RehearsalSettings setti
         if (recipe.Pagination?.Type is PaginationType.NextUrl or PaginationType.LinkHeader)
             output.WriteLine("         The next page's URL marks a place in the list. If yours holds a page number, such as page=2, records can be skipped: write the recipe with type page.");
 
-        if (recipe.Pagination?.FromLastRecord is { } property)
+        if (recipe.Pagination is { Type: PaginationType.Cursor, FromLastRecord: { } property })
             output.WriteLine($"         A page after a record's {property} goes on from where that record was, even if it changed since.");
 
         output.WriteLine($"         Records have their key at {settings.KeyedBy}{(settings.VersionedBy is { } version ? $" and the time of their change at {version}" : "")}.");

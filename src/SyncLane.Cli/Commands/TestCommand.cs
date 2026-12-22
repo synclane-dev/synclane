@@ -179,7 +179,9 @@ internal static partial class TestCommand
             console.WriteLine("Records: none in the window. Widen it with --since, or check the recipe's records path.");
 
         var ids = seen.All(page => page.IdError is null);
-        var repeated = seen.Count >= 2 && seen[1].Count > 0
+        // Pages by change time share their last records on purpose, and one that starts no later is refused while it is read.
+        var byChangeTime = recipe.Pagination?.Type == PaginationType.ChangeTime;
+        var repeated = !byChangeTime && seen.Count >= 2 && seen[1].Count > 0
             && (ids ? seen[1].Ids : seen[1].Content).All((ids ? seen[0].Ids : seen[0].Content).ToHashSet(StringComparer.Ordinal).Contains);
 
         if (total > 0)
@@ -198,7 +200,7 @@ internal static partial class TestCommand
                 var twice = all.Count - all.Distinct(StringComparer.Ordinal).Count();
                 console.WriteLine(twice == 0
                     ? $"Key:     $.id, unique across {all.Count} records."
-                    : $"Key:     $.id. {twice} records came on both pages, as happens when records change during paging; destinations keep one copy.");
+                    : $"Key:     $.id. {twice} records came on both pages, as happens {(byChangeTime ? "with changeTime" : "when records change during paging")}; destinations keep one copy.");
             }
         }
 
@@ -209,7 +211,7 @@ internal static partial class TestCommand
         }
         else if (seen.Count >= 2 && seen[1].Count > 0)
         {
-            console.WriteLine($"Paging:  page 2 brought new records{(more ? "; more pages follow" : "")}.");
+            console.WriteLine($"Paging:  page 2 {(byChangeTime ? "went on from when the last record changed" : "brought new records")}{(more ? "; more pages follow" : "")}.");
         }
         else if (recipe.Pagination is null)
         {
