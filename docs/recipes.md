@@ -28,7 +28,7 @@ flowchart LR
 - where the records are;
 - how to page:
   - a `Link` header;
-  - a next URL;
+  - a next URL, or by number when that URL or the `Link` header holds a page number;
   - a cursor, or `has_more` with the last record's id;
   - the page or offset already in the query;
 - which query values are the time window, and in which format;
@@ -56,11 +56,24 @@ Page 2     100 records     380 ms
 Fields:  id, number, status, updated_at, customer, lines, and 14 more
 Key:     $.id, unique across 200 records.
 Paging:  page 2 brought new records; more pages follow.
+Window:  the API goes by $.updated_at, and keeps to an earlier end too.
+Version: $.updated_at. Give it to the destination with VersionedBy("$.updated_at"), so an older copy never replaces a newer one.
 
 The recipe works.
 ```
 
 `test` runs the recipe through the same handler a job uses.
+
+**What it asks besides.** A recipe can read two pages and still be wrong in a way that fails nothing, so `test` sends the same request again with a narrower window, or for another page, up to six times in all, and reads the answer from the records' dates:
+
+| It asks | It finds |
+| --- | --- |
+| For a later `{{window.start}}` | A start the API ignores, and a window that goes by when a record was created: changes to older records then never come. |
+| For an earlier `{{window.end}}` | An end the API ignores, such as a parameter with a wrong name. |
+| For a time, when `window.format` is `date` | Whether the API takes one, so that a run does not read its whole day again. |
+| For the next page, when page 1 is shorter than `size` | An API that gives less than was asked for. The job would stop after page 1, so the test fails with `SL6026`. |
+
+What it finds is listed under "Before you use it", with what to change. It is a hint and not a proof: it goes by the records on the first page, and says so when they are too few or too close together to tell. A longer `--since` gives it more. `test` does not guess parameter names: when the API's documentation names one for the end, write it into the recipe with `{{window.end}}` and test again.
 
 **Credentials.** `test` reads the credential from the environment, or asks for it in the terminal without showing it. The variables are named after the credential:
 
@@ -423,7 +436,7 @@ With `page` and `offset`, a window that is read only once is read from its last 
 
 When a job reads forwards and an attempt fails after it saved a page, it starts again from the first page, once. While it waited to try again, records that changed left their places and the ones after them moved up: going on from page 5 would skip them for good. Pages read twice are written twice, which the sinks allow for. If the job fails again, it goes on from where it stopped, so a page that always fails still uses up its attempts. A job handed back without failing, by a pause, a postponement or a stopping worker, goes on from its page, and so do a job that reads backwards and the other paging types, whose cursor points at a record.
 
-**A next page given as a URL can hold a page number too.** Look at one: if it says `page=2`, records are skipped as described above, and `nextUrl` and `linkHeader` cannot read backwards. Write such a recipe with `page` instead, and send `{{window.end}}` if the API takes it.
+**A next page given as a URL can hold a page number too.** Look at one: if it says `page=2`, records are skipped as described above, and `nextUrl` and `linkHeader` cannot read backwards. Write such a recipe with `page` instead, and send `{{window.end}}` if the API takes it. `synclane init` drafts it that way, and `synclane test` says so of a recipe that does not.
 
 **A recipe that sends `{{window.start}}` only** gets everything from there to the present, on every slice of history: a year in slices of a day asks for the last day 365 times. Send `{{window.end}}` when the API takes one. When it does not, page by `changeTime` if the list can be sorted by when records changed: each slice then stops where the next one begins. Otherwise, with a cursor, make `slice` as long as `horizon`, so history is asked for once, by one job. Not with `page` or `offset`: each slice then reads what the ones before it skipped, all but the oldest, so fewer slices lose more.
 

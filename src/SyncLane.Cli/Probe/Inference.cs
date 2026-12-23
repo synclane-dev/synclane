@@ -124,6 +124,9 @@ internal static partial class Inference
     {
         if (headers.TryGetValue("Link", out var link) && link.Contains("rel=\"next\"", StringComparison.OrdinalIgnoreCase))
         {
+            if (NextLink.Numbered(NextLink.Target(link)) is { } numbered && records is { } listed)
+                return Numbered(numbered, "the answer's Link header", listed.GetArrayLength(), query, comments);
+
             comments["pagination"] = "the answer's Link header has rel=\"next\"";
             return new HttpRecipePagination { Type = PaginationType.LinkHeader };
         }
@@ -133,6 +136,9 @@ internal static partial class Inference
             && field.Value.ValueKind == JsonValueKind.String && Uri.TryCreate(field.Value.GetString(), UriKind.Absolute, out var next) && next.Scheme.StartsWith("http", StringComparison.Ordinal));
         if (nextUrl.Path is not null)
         {
+            if (NextLink.Numbered(nextUrl.Value.GetString()) is { } numbered && records is { } listed)
+                return Numbered(numbered, nextUrl.Path, listed.GetArrayLength(), query, comments);
+
             comments["pagination"] = $"guessed: {nextUrl.Path} holds the URL of the next page";
             return new HttpRecipePagination { Type = PaginationType.NextUrl, From = nextUrl.Path };
         }
@@ -176,6 +182,20 @@ internal static partial class Inference
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Pages by the number the next page's address holds. Its size is the one the API gave, which may be less than was
+    /// asked for: a page is known to be full when another follows it.
+    /// </summary>
+    private static HttpRecipePagination Numbered(
+        (string Param, int Page) next, string source, int given, Dictionary<string, string> query, Dictionary<string, string> comments)
+    {
+        comments["pagination"] = $"{source} leads to the next page by its number, '{next.Param}'; asking by number lets history be read from its last page to its first, which skips no record";
+        foreach (var name in query.Keys.Where(name => name.Equals(next.Param, StringComparison.OrdinalIgnoreCase)).ToList())
+            query.Remove(name);
+
+        return new HttpRecipePagination { Type = PaginationType.Page, Param = next.Param, Start = next.Page == 2 ? null : next.Page - 1, Size = given, SizeParam = Size(query).Param };
     }
 
     /// <summary>The page size the request already asks for; the parameter moves into the pagination section.</summary>

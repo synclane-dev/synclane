@@ -65,7 +65,7 @@ The tools read and write recipes only in the folder the assistant starts the ser
 | `synclane_recipe_schema` | The recipe's JSON Schema, with every field described. | No |
 | `synclane_init` | `synclane init`: sends your curl once, writes a draft with a comment beside every guess, and returns it. | Yes, once, to the URL in the curl |
 | `synclane_check` | Reads a recipe file and names every problem with how to fix it. | No |
-| `synclane_test` | `synclane test`: runs the recipe for two pages without a database and reports the records' fields, whether the key is unique and whether paging works. A recipe that uses the owner's values (`{{owner.region}}`) takes them in `values`. | Yes, to the recipe's URL |
+| `synclane_test` | `synclane test`: runs the recipe for two pages without a database and reports the records' fields, whether the key is unique and whether paging works. It asks up to six more times with a narrower window or another page, and [says what the recipe gets wrong](recipes.md#starting-from-a-curl) though it reads: a filter that goes by creation, an end the API ignores, pages shorter than the recipe says. A recipe that uses the owner's values (`{{owner.region}}`) takes them in `values`. | Yes, to the recipe's URL |
 | `synclane_rehearse` | `synclane rehearse`: runs the recipe through a year's worth of faults and says whether a record was lost, why, and what keeps it. | Only to the PostgreSQL you name |
 | `synclane_explain_error` | What a code such as `SL5106` means and how to fix it. | No |
 

@@ -4,14 +4,16 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Http;
+using SyncLane.Cli.Probe;
 using SyncLane.Http;
 
 namespace SyncLane.Cli.Commands;
 
 /// <summary>
 /// <c>synclane test recipe.jsonc</c>: runs the recipe for two pages through the same handler a job uses, with no
-/// database, and reports what a person needs to trust it: the records' fields, whether the key is unique, and whether
-/// page 2 brought new records. It prints structure, never values: no record, cursor, URL or credential.
+/// database, and reports what a person needs to trust it: the records' fields, whether the key is unique, whether
+/// page 2 brought new records, and what <see cref="TestQuestions"/> asks the API besides. It prints structure, never
+/// values: no record, cursor, URL or credential.
 /// </summary>
 internal static partial class TestCommand
 {
@@ -35,7 +37,7 @@ internal static partial class TestCommand
             DefaultValueFactory = _ => "7d"
         };
 
-        var command = new Command("test", "Runs a recipe for two pages through the real handler, without a database, and says whether its records, key and paging work.")
+        var command = new Command("test", "Runs a recipe for two pages through the real handler, without a database, and says whether its records, key, paging and window work.")
         {
             recipe, owner, since, values
         };
@@ -116,16 +118,57 @@ internal static partial class TestCommand
             host.Out.WriteLine($"Testing {recipe.Name}{(windowed ? $", from {start:yyyy-MM-dd HH:mm} to {now:yyyy-MM-dd HH:mm} UTC" : "")}{(owner is null ? "" : $", owner {owner}")}.");
             host.Out.WriteLine();
 
-            var ran = await RunPagesAsync(provider, job, host, cancellationToken);
-            if (ran is null)
+            var next = new List<string?>();
+            if (!await RunPagesAsync(provider, job, next, host, cancellationToken))
                 return 1;
 
-            return Report(recipe, seen, ran.Value, credentials, host);
+            var report = new Report(recipe, [.. seen], next[^1] is not null);
+            var questions = new TestQuestions(recipe, AskAsync);
+            SyncError? cut = null;
+            if (!report.Repeated)
+            {
+                if (next[0] is null)
+                    cut = await questions.PageSizeAsync(seen[0], job.WindowStart, job.WindowEnd);
+
+                questions.NextPage(next[0], seen[0]);
+                if (windowed && cut is null)
+                    await questions.WindowAsync(seen[0], start, now);
+            }
+
+            return Print(report, questions, cut, credentials, host);
+
+            // The recipe itself is asked through the services the pages came through, which hold its access token.
+            async Task<PageSeen?> AskAsync(HttpRecipe asked, DateTimeOffset? from, DateTimeOffset? to)
+            {
+                if (ReferenceEquals(asked, recipe))
+                    return await AnswerAsync(provider, seen, from, to);
+
+                var answered = new List<PageSeen>();
+                await using var services = Services(asked, credentials, host, answered);
+                return await AnswerAsync(services, answered, from, to);
+            }
+
+            async Task<PageSeen?> AnswerAsync(ServiceProvider services, List<PageSeen> answered, DateTimeOffset? from, DateTimeOffset? to)
+            {
+                var before = answered.Count;
+                await using var scope = services.CreateAsyncScope();
+                try
+                {
+                    await scope.ServiceProvider.GetRequiredService<HttpRecipeHandler>().RunPageAsync(job with { WindowStart = from, WindowEnd = to }, cancellationToken);
+                }
+                catch (Exception exception) when (exception is JobAbandonedException or JobThrottledException or JobPostponedException or SyncLaneException)
+                {
+                    // The recipe itself was read; what the API says to another question is not its failure.
+                    return null;
+                }
+
+                return answered.Count > before ? answered[^1] : null;
+            }
         }
     }
 
-    /// <summary>Runs the pages and prints a line for each; <c>null</c> when one failed, whether more pages follow otherwise.</summary>
-    private static async Task<bool?> RunPagesAsync(ServiceProvider provider, Job job, CliHost host, CancellationToken cancellationToken)
+    /// <summary>Runs the pages, prints a line for each and collects the cursor each ended with; <c>false</c> when one failed.</summary>
+    private static async Task<bool> RunPagesAsync(ServiceProvider provider, Job job, List<string?> next, CliHost host, CancellationToken cancellationToken)
     {
         await using var scope = provider.CreateAsyncScope();
         var handler = scope.ServiceProvider.GetRequiredService<HttpRecipeHandler>();
@@ -144,29 +187,31 @@ internal static partial class TestCommand
             {
                 host.Out.WriteLine($"Page {number} failed.");
                 host.Error.WriteLine(exception.Message);
-                return null;
+                return false;
             }
             catch (SyncLaneException exception)
             {
                 host.Out.WriteLine($"Page {number} failed.");
                 host.Fail(exception.Errors);
-                return null;
+                return false;
             }
 
             cursor = page.NextCursor;
+            next.Add(cursor);
             var elapsed = host.Time.GetElapsedTime(started);
             host.Out.WriteLine($"Page {number}  {page.Processed,6} records  {elapsed.TotalMilliseconds,6:0} ms");
             if (cursor is null)
-                return false;
+                break;
         }
 
         return true;
     }
 
-    private static int Report(HttpRecipe recipe, List<PageSeen> seen, bool more, TestCredentials.Given? credentials, CliHost host)
+    private static int Print(Report report, TestQuestions questions, SyncError? cut, TestCredentials.Given? credentials, CliHost host)
     {
+        var (recipe, seen, more) = (report.Recipe, report.Seen, report.More);
+        var (total, ids, byChangeTime, repeated) = (report.Total, report.HaveIds, report.ByChangeTime, report.Repeated);
         var console = host.Out;
-        var total = seen.Sum(page => page.Count);
         console.WriteLine();
 
         if (seen.FirstOrDefault(page => page.Fields.Count > 0) is { } first)
@@ -177,12 +222,6 @@ internal static partial class TestCommand
 
         if (total == 0)
             console.WriteLine("Records: none in the window. Widen it with --since, or check the recipe's records path.");
-
-        var ids = seen.All(page => page.IdError is null);
-        // Pages by change time share their last records on purpose, and one that starts no later is refused while it is read.
-        var byChangeTime = recipe.Pagination?.Type == PaginationType.ChangeTime;
-        var repeated = !byChangeTime && seen.Count >= 2 && seen[1].Count > 0
-            && (ids ? seen[1].Ids : seen[1].Content).All((ids ? seen[0].Ids : seen[0].Content).ToHashSet(StringComparer.Ordinal).Contains);
 
         if (total > 0)
         {
@@ -209,6 +248,11 @@ internal static partial class TestCommand
             console.WriteLine("Paging:  page 2 repeated page 1.");
             host.Fail(CliErrors.PageRepeated(2, Paging(recipe.Pagination)));
         }
+        else if (cut is not null)
+        {
+            console.WriteLine("Paging:  the list went on after the page the recipe takes for the last.");
+            host.Fail(cut);
+        }
         else if (seen.Count >= 2 && seen[1].Count > 0)
         {
             console.WriteLine($"Paging:  page 2 {(byChangeTime ? "went on from when the last record changed" : "brought new records")}{(more ? "; more pages follow" : "")}.");
@@ -222,6 +266,9 @@ internal static partial class TestCommand
             console.WriteLine("Paging:  one page held every record in the window, so page 2 was not tried. Widen the window with --since to try it.");
         }
 
+        foreach (var line in questions.Lines)
+            console.WriteLine(line);
+
         if (recipe.Rate is { } rate)
             console.WriteLine($"Budget:  '{rate.Budget}' was not used: budgets live in the database. Declare it in AddSyncLane.");
 
@@ -231,13 +278,26 @@ internal static partial class TestCommand
                 "if that connection is used elsewhere, it may need connecting again. Test with a test account's token.");
         }
 
-        if (!repeated)
+        if (repeated || cut is not null)
+            return 1;
+
+        console.WriteLine();
+        if (total == 0)
         {
-            console.WriteLine();
+            console.WriteLine("The API answered, but without a record nothing else could be checked.");
+        }
+        else if (questions.Points.Count == 0)
+        {
             console.WriteLine("The recipe works.");
         }
+        else
+        {
+            console.WriteLine("The recipe reads the API. Before you use it:");
+            foreach (var point in questions.Points)
+                console.WriteLine($"  - {point}");
+        }
 
-        return repeated ? 1 : 0;
+        return 0;
     }
 
     private static ServiceProvider Services(HttpRecipe recipe, TestCredentials.Given? credentials, CliHost host, List<PageSeen> seen)
@@ -297,22 +357,18 @@ internal static partial class TestCommand
         _ => "next-page address in its own answer"
     };
 
-    /// <summary>What one page showed: its size, its ids or why it has none, a key per record's content, and the first record's fields.</summary>
-    private sealed record PageSeen(int Count, IReadOnlyList<string> Ids, SyncError? IdError, IReadOnlyList<string> Content, IReadOnlyList<string> Fields)
+    /// <summary>What the two pages showed together.</summary>
+    private sealed record Report(HttpRecipe Recipe, IReadOnlyList<PageSeen> Seen, bool More)
     {
-        public static PageSeen From(RecordPage page)
-        {
-            var ids = RecordIdentity.Inferred.Identify(page);
-            var content = RecordIdentity.ByContent.Identify(page);
-            var first = page.Count > 0 ? page.Records[0] : default;
+        public int Total => Seen.Sum(page => page.Count);
 
-            return new PageSeen(
-                page.Count,
-                ids.Succeeded ? [.. ids.Value!.Select(record => record.Key)] : [],
-                ids.Succeeded ? null : ids.Errors[0],
-                content.Succeeded ? [.. content.Value!.Select(record => record.Key)] : [],
-                first.ValueKind == JsonValueKind.Object ? [.. first.EnumerateObject().Select(property => property.Name)] : []);
-        }
+        public bool HaveIds => Seen.All(page => page.IdError is null);
+
+        /// <summary>Pages by change time share their last records on purpose, and one that starts no later is refused while it is read.</summary>
+        public bool ByChangeTime => Recipe.Pagination?.Type == PaginationType.ChangeTime;
+
+        public bool Repeated => !ByChangeTime && Seen.Count >= 2 && Seen[1].Count > 0
+            && (HaveIds ? Seen[1].Ids : Seen[1].Content).All((HaveIds ? Seen[0].Ids : Seen[0].Content).ToHashSet(StringComparer.Ordinal).Contains);
     }
 
     /// <summary>name=value pairs as a dictionary; a pair without '=' is a value named by the whole text, which no recipe uses.</summary>

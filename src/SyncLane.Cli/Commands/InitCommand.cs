@@ -39,7 +39,9 @@ internal static class InitCommand
     internal static async Task<(int Code, string? Path)> WriteAsync(
         IReadOnlyList<string> words, string? output, bool force, CliHost host, CancellationToken cancellationToken, Func<string, SyncError?>? allowed = null)
     {
-        var curl = words.Count > 0 ? CurlCommand.Parse(words)
+        // A curl in quotes arrives as one word, unread by the shell, just as a piped one does.
+        var curl = words is [{ } whole] && whole.TrimStart().StartsWith("curl ", StringComparison.Ordinal) ? CurlCommand.Parse(whole)
+            : words.Count > 0 ? CurlCommand.Parse(words)
             : host.Piped is { } piped ? CurlCommand.Parse(await piped.ReadToEndAsync(cancellationToken))
             : SyncResult<CurlCommand>.Failure(CliErrors.CurlWithoutUrl());
         if (!curl.Succeeded)

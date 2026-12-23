@@ -58,6 +58,11 @@ internal static class CliErrors
         $"Page {page} brought the same records as page {page - 1}: the API did not read the {paging}. " +
         "Check the parameter's name in the API's documentation and correct the recipe's pagination.");
 
+    public static SyncError PageCutShort(string recipe, int size, int given) => new(
+        CliErrorCodes.PageCutShort, SyncErrorKind.Validation,
+        $"Recipe '{recipe}' says a page holds {size} records and the API gave {given}, with more on the next page. A job takes a page shorter than its size for the last, " +
+        $"so it would stop there and lose the rest. Set pagination.size to {given}, or to the most the API's documentation says it gives.");
+
     public static SyncError PathOutsideFolder(string file) => new(
         CliErrorCodes.PathOutsideFolder, SyncErrorKind.Validation,
         $"'{file}' is outside the folder synclane mcp was started in, and its tools read and write only inside it. " +

@@ -34,7 +34,9 @@ synclane test orders.jsonc
 `test` runs the recipe for two pages through the same code your application uses, with no database. It reports:
 - the fields it found;
 - whether the record key is unique;
-- whether page 2 brought new records.
+- whether page 2 brought new records;
+- whether the API keeps to the recipe's time window, and by which of a record's dates;
+- what else to change before you use it, such as a page size the API does not give.
 
 It never prints record values, cursors or credentials. It exits with 1 when the recipe does not work, so it can run in CI.
 

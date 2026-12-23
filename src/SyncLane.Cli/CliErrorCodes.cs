@@ -80,4 +80,7 @@ public static class CliErrorCodes
 
     /// <summary>An option of <c>synclane rehearse</c> has nothing to act on in this recipe.</summary>
     public const string RehearsalOptionUnused = "SL6025";
+
+    /// <summary>The API gives shorter pages than the recipe says, so the job would take its first page for the last.</summary>
+    public const string PageCutShort = "SL6026";
 }
