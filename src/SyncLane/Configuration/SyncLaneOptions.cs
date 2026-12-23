@@ -111,7 +111,8 @@ public sealed partial class SyncLaneOptions
                 queue.Types.Select(type => new JobTypeDescription(type.Name, type.Handler)
                 {
                     Every = type.Rule?.Every,
-                    Overlap = (type.Rule as Planning.WindowedRule)?.Overlap
+                    Overlap = (type.Rule as Planning.WindowedRule)?.Overlap,
+                    Verify = type.Rule is Planning.WindowedRule { Verify: true }
                 }).ToList()))
             .ToList();
 

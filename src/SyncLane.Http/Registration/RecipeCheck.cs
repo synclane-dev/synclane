@@ -28,6 +28,9 @@ internal sealed partial class RecipeCheck(IEnumerable<SyncLaneOptions> engine, R
                 .Where(type => declared.TrueForAll(found => found.Type != type))
                 .Select(HttpErrors.RecipeUnused))
             .Concat(BudgetsMissing(options))
+            .Concat(declared
+                .Where(type => type.Description.Verify && recipes.TryGet(type.Type, out var binding) && binding.Postgres is null)
+                .Select(type => HttpErrors.VerifyNeedsPostgres(type.Queue, type.Type)))
             .ToList();
 
         if (errors.Count > 0)

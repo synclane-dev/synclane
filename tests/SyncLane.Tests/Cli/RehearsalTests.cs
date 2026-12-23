@@ -420,6 +420,40 @@ public sealed class RehearsalTests : IDisposable
         Says("table => table.VersionedBy(\"$.updated_at\")");
     }
 
+    /// <summary>
+    /// The API answers with empty lists for three hours, and later for forty: long enough that the look at a finished day
+    /// gets an empty list too, and must not take it for a confirmation.
+    /// </summary>
+    [PostgresTheory(Timeout = 600_000)]
+    [InlineData("page")]
+    [InlineData("cursor")]
+    public async Task A_second_look_finds_every_record_an_empty_list_hid(string paging)
+    {
+        var end = await LiveJsonAsync(Json(Paging(paging), lateBy: 60), Settings() with { Verify = true }, Trouble.All | Trouble.ShortLists);
+
+        Assert.True(end.IsClean, $"{end}");
+        Assert.Empty(end.GivenUp);
+        Assert.True(end.Repaired > 500, $"{end}");
+        Assert.True(end.Hazards.ShortLists > 100, $"{end}");
+    }
+
+    [PostgresFact(Timeout = 600_000)]
+    public async Task Without_a_second_look_what_an_empty_list_hid_stays_lost()
+    {
+        var end = await LiveJsonAsync(Json(Paging("cursor"), lateBy: 60), Settings() with { Windows = 672 }, Trouble.All | Trouble.ShortLists);
+
+        Assert.True(end.Lost > 500, $"{end}");
+    }
+
+    [PostgresFact(Timeout = 600_000)]
+    public async Task A_second_look_at_days_that_were_read_right_finds_nothing()
+    {
+        var end = await LiveJsonAsync(Json(Paging("page"), lateBy: 60), Settings() with { Verify = true });
+
+        Assert.True(end.IsClean, $"{end}");
+        Assert.Equal(0, end.Repaired);
+    }
+
     [Theory]
     [InlineData("page", 0, true, (int)Trouble.MovedPages, 15, true)]
     [InlineData("cursor", 1200, true, (int)Trouble.LateChanges, 20, true)]

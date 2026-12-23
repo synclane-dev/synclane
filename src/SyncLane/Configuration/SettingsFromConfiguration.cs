@@ -80,6 +80,7 @@ internal static class SettingsFromConfiguration
             settings["Horizon"] = entry => Read<TimeSpan>(entry, Span, Spans, value => rule = (WindowedRule)rule! with { Horizon = value }, errors);
             settings["Slice"] = entry => Read<TimeSpan>(entry, Span, Spans, value => rule = (WindowedRule)rule! with { Slice = value }, errors);
             settings["Overlap"] = entry => Read<TimeSpan>(entry, Span, Spans, value => rule = (WindowedRule)rule! with { Overlap = value }, errors);
+            settings["Verify"] = entry => Read<bool>(entry, Flag, bool.TryParse, value => rule = (WindowedRule)rule! with { Verify = value }, errors);
         }
 
         Walk(section, errors, settings);

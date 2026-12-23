@@ -86,6 +86,7 @@ internal sealed partial class JobRunner(
         // is over, for the jobs of the queue that failed in it too.
         var recovering = current.AttemptCount >= 2;
         var attemptStarted = current.HeartbeatAt ?? time.GetUtcNow();
+        var turn = time.GetTimestamp();
 
         // Sequential: each page starts from the cursor the previous page returned.
         do
@@ -102,7 +103,11 @@ internal sealed partial class JobRunner(
             var now = time.GetUtcNow();
 
             Hold hold;
-            if (recovering)
+            if (current.IsVerification)
+            {
+                hold = await store.CheckpointLookAsync(current, cursor, page, now, now + queue.LeaseDuration, cancellationToken);
+            }
+            else if (recovering)
             {
                 (hold, var woken) = await store.CheckpointWakingAsync(
                     current, cursor, page.Processed, now, now + queue.LeaseDuration, attemptStarted, cancellationToken);
@@ -127,14 +132,49 @@ internal sealed partial class JobRunner(
             // A pause whose announcement this process missed: the page is saved, so the job stops here.
             if (hold == Hold.Paused)
                 return await HandBackPausedAsync(current, worker);
+
+            // A second look lets the lane's new data go first now and then. With nothing waiting it is taken again at once.
+            if (current is { IsVerification: true, Cursor: not null } && time.GetElapsedTime(turn) >= SecondLook.LongestTurn)
+                return await YieldAsync(current, worker);
         }
         while (current.Cursor is not null);
+
+        if (current.IsVerification)
+            return await CompleteLookAsync(current, progress.Pages, worker, cancellationToken);
 
         if (!await store.CompleteAsync(current, time.GetUtcNow(), cancellationToken, progress.Pages))
             return JobOutcome.LeaseLost;
 
         LogCompleted(current.Id, current.Type, current.ProcessedCount);
         return JobOutcome.Completed;
+    }
+
+    private async Task<string> CompleteLookAsync(Job job, PagesRun pages, string worker, CancellationToken cancellationToken)
+    {
+        if (await store.CompleteLookAsync(job, time.GetUtcNow(), cancellationToken, pages) is not { } found)
+        {
+            LogLeaseLost(job.Id, job.Type, worker);
+            return JobOutcome.LeaseLost;
+        }
+
+        LogCompleted(job.Id, job.Type, job.ProcessedCount);
+
+        // Said once, by the look's last job.
+        var day = SecondLook.DayOf(job.DedupKey!);
+        if (job.WindowEnd >= day && (found.Missing > 0 || found.Outdated > 0))
+            LogFound(job.Id, job.Type, day, found.Records, found.Missing ?? 0, found.Outdated ?? 0);
+
+        return JobOutcome.Completed;
+    }
+
+    /// <summary>Gives the lane back between two pages: pending again, the attempt not counted, the cursor kept.</summary>
+    private async Task<string> YieldAsync(Job job, string worker)
+    {
+        if (await store.ReleaseAsync(job, time.GetUtcNow(), CancellationToken.None))
+            return JobOutcome.Postponed;
+
+        LogLeaseLost(job.Id, job.Type, worker);
+        return JobOutcome.LeaseLost;
     }
 
     private async Task<JobPage> RunPageAsync(QueueOptions queue, JobType type, Job job, CancellationToken cancellationToken)
@@ -274,6 +314,9 @@ internal sealed partial class JobRunner(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Job {JobId} ({JobType}) got an answer again after a failed attempt, so {Count} jobs of queue {Queue} that failed before it run now instead of waiting out their delay.")]
     private partial void LogWoke(int count, string queue, long jobId, string jobType);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Job {JobId} ({JobType}) looked again at what changed before {Day:yyyy-MM-dd}: of {Records} records, {Missing} were missing from the destination and {Outdated} were there in an older version. They are stored now.")]
+    private partial void LogFound(long jobId, string jobType, DateTimeOffset day, long records, long missing, long outdated);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Job {JobId} ({JobType}) completed with {Processed} records.")]
     private partial void LogCompleted(long jobId, string jobType, long processed);

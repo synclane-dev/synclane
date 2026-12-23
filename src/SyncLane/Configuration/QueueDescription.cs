@@ -15,4 +15,7 @@ public sealed record JobTypeDescription(string Name, Type Handler)
 
     /// <summary>For a windowed type, how far each recurring window starts before the last one ended; otherwise <c>null</c>.</summary>
     public TimeSpan? Overlap { get; init; }
+
+    /// <summary>Whether a windowed type looks again at each finished day.</summary>
+    public bool Verify { get; init; }
 }

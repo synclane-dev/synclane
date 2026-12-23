@@ -28,4 +28,13 @@ internal sealed record TypeCoverage(
     /// until a second window is planned, and for summaries an older version wrote.
     /// </summary>
     public DateTimeOffset? CoveredBefore { get; init; }
+
+    /// <summary>How far the owner's completed windows reach.</summary>
+    public DateTimeOffset? CompletedTo { get; init; }
+
+    /// <summary>The oldest start of the recurring windows that are not completed, given-up ones included.</summary>
+    public DateTimeOffset? OpenRecurringFrom { get; init; }
+
+    /// <summary>Where the second look stands. <c>null</c> until the first planning round of a type that takes one.</summary>
+    public LookState? Look { get; init; }
 }

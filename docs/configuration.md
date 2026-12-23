@@ -53,7 +53,7 @@ builder.Services.AddSyncLane(builder.Configuration.GetSection("SyncLane"), lane 
 }
 ```
 
-- Everything in the table above can be set: top-level settings by name, `Queues:<queue>` for a queue, `Queues:<queue>:Types:<type>` for `Horizon`, `Slice`, `Every`, `Overlap` and `Offset`, and `Budgets:<budget>` for `Limit`, `Per`, `Burst` and `Start`.
+- Everything in the table above can be set: top-level settings by name, `Queues:<queue>` for a queue, `Queues:<queue>:Types:<type>` for `Horizon`, `Slice`, `Every`, `Overlap`, `Offset` and `Verify`, and `Budgets:<budget>` for `Limit`, `Per`, `Burst` and `Start`.
 - Configuration overrides what the code declares and never adds to it. A queue, type, budget or setting the code does not know stops the start with `SL1012`, naming its path, so a typo never passes silently. Every problem is reported at once.
 - Names ignore case, as configuration keys do, so an environment variable such as `SYNCLANE__QUEUES__SHOPS__CONCURRENCY=4` works.
 - Time spans are written `hh:mm:ss` or `d.hh:mm:ss`. A value that cannot be read stops the start with `SL1013`, which names the path but never the value.

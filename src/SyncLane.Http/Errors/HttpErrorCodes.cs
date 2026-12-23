@@ -81,6 +81,9 @@ public static class HttpErrorCodes
     /// <summary>The window section of a recipe cannot work as written.</summary>
     public const string WindowInvalid = "SL5025";
 
+    /// <summary>A job type with <c>verify</c> writes somewhere that cannot say what it lacks.</summary>
+    public const string VerifyNeedsPostgres = "SL5026";
+
     /// <summary>The recipe uses the job's window, and the job has none.</summary>
     public const string WindowMissing = "SL5101";
 

@@ -54,11 +54,19 @@ public sealed record Job
 
     /// <summary>
     /// Whether planning reads this window only once: a slice of history, or an older part of a recurring window that was
-    /// cut because it was longer than a slice. A record missed in it is not read again unless it changes, so a handler
-    /// for an API that pages by number or offset reads it from the last page to the first. Recipes do this.
+    /// cut because it was longer than a slice, or what a second look reads (<see cref="IsVerification"/>). A record
+    /// missed in it is not read again unless it changes, so a handler for an API that pages by number or offset reads
+    /// it from the last page to the first. Recipes do this.
     /// </summary>
     public bool WindowReadOnce =>
-        WindowEnd is not null && (Mode == JobMode.Initial || Mode == JobMode.Recurring && Planning.DedupKeys.IsRecurringPart(DedupKey));
+        WindowEnd is not null && (Mode == JobMode.Initial || IsVerification || Mode == JobMode.Recurring && Planning.DedupKeys.IsRecurringPart(DedupKey));
+
+    /// <summary>
+    /// Whether the job looks a second time at a window that was read before (the <c>verify</c> parameter of
+    /// <see cref="QueueOptions.Windowed"/>). A handler does what it always does, and can say in <see cref="JobPage.Missing"/>
+    /// and <see cref="JobPage.Outdated"/> what it found.
+    /// </summary>
+    public bool IsVerification => Mode == JobMode.Manual && Planning.SecondLook.IsKey(DedupKey);
 
     /// <summary>What makes the job unique for its owner and type. <c>null</c> means it is never treated as a duplicate.</summary>
     public string? DedupKey { get; init; }

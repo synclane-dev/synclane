@@ -54,6 +54,11 @@ internal static class HttpErrors
         HttpErrorCodes.WindowInvalid, SyncErrorKind.Validation,
         $"Recipe '{recipe}': window.{field} {rule}. See the recipe's fields in docs/recipes.md.");
 
+    public static SyncError VerifyNeedsPostgres(string queue, string type) => new(
+        HttpErrorCodes.VerifyNeedsPostgres, SyncErrorKind.Configuration,
+        $"Queue '{queue}', job type '{type}': verify needs a destination that can say which records it lacks, and only WriteToPostgres can. " +
+        "Write its records with WriteToPostgres, or leave verify out.");
+
     public static SyncError MethodUnsupported(string recipe, string method) => new(
         HttpErrorCodes.MethodUnsupported, SyncErrorKind.Validation,
         $"Recipe '{recipe}': request.method '{method}' is not supported. Use GET or POST.");

@@ -85,7 +85,7 @@ Jobs are in `synclane.jobs`. The full definition is in [schema.sql](schema.sql).
 | `owner` | Who the job works for: one connected account. |
 | `lane` | Jobs with the same lane never run at the same time. Defaults to the owner. |
 | `type` | The job type, which selects the handler. |
-| `mode` | `initial` (first load), `recurring` (periodic refresh) or `manual` (enqueued by hand). |
+| `mode` | `initial` (first load), `recurring` (periodic refresh) or `manual` (enqueued by hand, or a [second look](planning.md#a-second-look-at-finished-days)). |
 | `status` | `pending`, `running`, `completed`, `failed`, `deferred` or `abandoned`. |
 | `priority` | Lower runs first: the band of the job's level (urgent, high, normal 0, low) plus the position of the type's declaration, less 1,000,000 when an operator moved the owner forward. |
 | `window_start`, `window_end` | The range the job covers, if it has one. |

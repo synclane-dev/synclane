@@ -24,7 +24,7 @@ internal enum Trouble
     /// <summary>The API deletes records of a list that is read whole. Not in <see cref="All"/>: only a table that marks what is gone can be right after it.</summary>
     Deletions = 16,
 
-    /// <summary>A list that is read whole comes incomplete, with a 200: empty, only its first page, or without its last few records. Not in <see cref="All"/>, as above.</summary>
+    /// <summary>A list that is read whole comes incomplete, with a 200: empty, only its first page, or without its last few records. The windows of a list read by time are empty for a few hours, and later for more than a day. Not in <see cref="All"/>, as above: only a type that looks again at finished days can be right after it.</summary>
     ShortLists = 32,
 
     /// <summary>A record is missing from a list for two runs and comes back. Not in <see cref="All"/>, as above.</summary>

@@ -13,6 +13,8 @@ internal sealed class JobSql
 
     public const string StatsTableName = "job_stats";
 
+    public const string LooksTableName = "looks";
+
     public const string PausesTableName = "pauses";
 
     public const string ActionsTableName = "actions";
@@ -29,6 +31,9 @@ internal sealed class JobSql
                 WHERE p.queue = {job}.queue AND (p.owner = '' OR p.owner = {job}.owner)
                   AND (p.until IS NULL OR p.until > @now))
         """;
+
+    /// <summary>Whether the job aliased <paramref name="job"/> belongs to a second look (<see cref="Planning.SecondLook"/>).</summary>
+    public static string IsLook(string job) => $"starts_with(coalesce({job}.dedup_key, ''), '{Planning.SecondLook.KeyPrefix}')";
 
     private const string Outstanding = "('pending', 'running', 'failed', 'deferred')";
 
@@ -51,6 +56,7 @@ internal sealed class JobSql
         const string held = "id = @id AND status = 'running' AND leased_by = @worker AND lease_generation = @generation";
 
         var coverage = $"{schema}.{CoverageTableName}";
+        var looks = $"{schema}.{LooksTableName}";
         var stats = $"{schema}.{StatsTableName}";
         var owners = $"{schema}.{OwnersTableName}";
 
@@ -306,6 +312,11 @@ internal sealed class JobSql
                           FROM {table} AS r
                           WHERE r.queue = c.queue AND r.lane = c.lane AND r.id <> c.id
                             AND r.status = 'running')
+                      -- One second look at a time in the queue: they share its slots and rate budgets with new data. One whose
+                      -- worker died is always taken over, since it holds its lane until then. The running ones are few
+                      -- and read once per statement.
+                      AND (NOT {IsLook("c")} OR c.status = 'running' OR NOT EXISTS (
+                          SELECT 1 FROM {table} AS v WHERE v.queue = @queue AND v.status = 'running' AND {IsLook("v")}))
                       {inOrder}
                       AND c.owner <> ALL (ARRAY(
                           SELECT p.owner FROM {schema}.{PausesTableName} AS p
@@ -344,6 +355,35 @@ internal sealed class JobSql
                 updated_at = @now
             WHERE {held}
             RETURNING {PausedOver(schema, "j")}
+            """;
+
+        // A page of a second look also adds what it found, in the same statement: a look can be handed back between pages
+        // and go on in another process. The first page of a day's look starts its counts and its way again.
+        CheckpointLook =
+            $"""
+            WITH kept AS (
+                UPDATE {table} AS j
+                SET cursor = @cursor,
+                    processed_count = j.processed_count + @processed,
+                    attempt_count = 1,
+                    heartbeat_at = @now,
+                    lease_expires_at = @lease_expires_at,
+                    updated_at = @now
+                WHERE {held}
+                RETURNING j.queue, j.owner, j.type, j.window_start, {PausedOver(schema, "j")} AS paused
+            ),
+            noted AS (
+                UPDATE {looks} AS v
+                SET day = @day,
+                    looked_to = CASE WHEN v.day = @day THEN v.looked_to ELSE k.window_start END,
+                    looked_at = @now,
+                    records = CASE WHEN v.day = @day THEN v.records ELSE 0 END + @processed,
+                    missing = CASE WHEN v.day = @day THEN v.missing ELSE 0 END + @missing,
+                    outdated = CASE WHEN v.day = @day THEN v.outdated ELSE 0 END + @outdated
+                FROM kept AS k
+                WHERE v.queue = k.queue AND v.owner = k.owner AND v.type = k.type
+            )
+            SELECT paused FROM kept
             """;
 
         // The first page a job saves after a failed attempt shows the API answers again, so the jobs of its queue that
@@ -386,7 +426,7 @@ internal sealed class JobSql
         // statement: the monitor reads both without scanning jobs, and the counts outlive the rows clean-up deletes. A
         // manual job counts only when its window starts within what is complete, so it never hides a gap, and never past
         // now. The pages are those of this attempt, added up by the worker, so a page costs no write here.
-        Complete =
+        string CompleteStatement(string noted, string result) =>
             $"""
             WITH done AS (
                 UPDATE {table}
@@ -400,14 +440,7 @@ internal sealed class JobSql
                 WHERE {held}
                 RETURNING queue, owner, type, mode, window_start, window_end, processed_count
             ),
-            noted AS (
-                UPDATE {coverage} AS c
-                SET completed_to = GREATEST(c.completed_to, CASE WHEN d.mode = 'manual' THEN LEAST(d.window_end, @now) ELSE d.window_end END),
-                    completed_at = @now
-                FROM done AS d
-                WHERE c.queue = d.queue AND c.owner = d.owner AND c.type = d.type
-                  AND (d.mode IN ('initial', 'recurring') OR (d.mode = 'manual' AND d.window_start <= c.completed_to))
-            ),
+            {noted},
             counted AS (
                 INSERT INTO {stats} AS s (queue, type, hour, completed, records, failures, abandoned, pages, page_ms)
                 SELECT queue, type, date_trunc('hour', @now::timestamptz, 'UTC'), 1, processed_count, 0, 0, @pages, @page_ms
@@ -416,7 +449,45 @@ internal sealed class JobSql
                 SET completed = s.completed + 1, records = s.records + excluded.records,
                     pages = s.pages + excluded.pages, page_ms = s.page_ms + excluded.page_ms
             )
-            SELECT count(*)::int FROM done
+            {result}
+            """;
+
+        Complete = CompleteStatement(
+            $"""
+            noted AS (
+                UPDATE {coverage} AS c
+                SET completed_to = GREATEST(c.completed_to, CASE WHEN d.mode = 'manual' THEN LEAST(d.window_end, @now) ELSE d.window_end END),
+                    completed_at = @now
+                FROM done AS d
+                WHERE c.queue = d.queue AND c.owner = d.owner AND c.type = d.type
+                  AND (d.mode IN ('initial', 'recurring') OR (d.mode = 'manual' AND d.window_start <= c.completed_to))
+            )
+            """,
+            "SELECT count(*)::int FROM done");
+
+        // A second look read again what coverage already counts, so it moves only its own row: how far it looked, and, if
+        // it saw a record, from where the next one goes on. Its last job knows whether the owner's looks are small. No row
+        // comes back when the lease was lost, or when the owner's looks were forgotten meanwhile.
+        CompleteLook = CompleteStatement(
+            $"""
+            noted AS (
+                UPDATE {looks} AS v
+                SET looked_to = d.window_end,
+                    seen_to = CASE WHEN d.processed_count > 0 THEN GREATEST(v.seen_to, d.window_end) ELSE v.seen_to END,
+                    small = CASE WHEN d.window_end = v.day AND v.records > 0 THEN v.records <= @few ELSE v.small END
+                FROM done AS d
+                WHERE v.queue = d.queue AND v.owner = d.owner AND v.type = d.type
+                RETURNING v.records, v.missing, v.outdated
+            )
+            """,
+            "SELECT (SELECT count(*)::int FROM done), (SELECT records FROM noted), (SELECT missing FROM noted), (SELECT outdated FROM noted)");
+
+        StartLooks =
+            $"""
+            INSERT INTO {looks} (queue, owner, type, seen_to, looked_to)
+            SELECT @queue, t.owner, t.type, @now, @now
+            FROM unnest(@owners, @types) AS t(owner, type)
+            ON CONFLICT (queue, owner, type) DO NOTHING
             """;
 
         Settle =
@@ -548,16 +619,28 @@ internal sealed class JobSql
                    c.last_planned_at,
                    c.last_recurring_at,
                    o.abandoned_from,
-                   o.abandoned
+                   o.abandoned,
+                   c.completed_to,
+                   o.open_recurring_from,
+                   v.seen_to,
+                   v.looked_to,
+                   v.day,
+                   v.small,
+                   coalesce(o.looking, false),
+                   coalesce(o.look_given_up, false)
             FROM {coverage} AS c
+            LEFT JOIN {looks} AS v ON v.queue = c.queue AND v.owner = c.owner AND v.type = c.type
             LEFT JOIN LATERAL (
-                SELECT bool_or(j.status IN {Outstanding}) AS any_outstanding,
+                SELECT bool_or(j.mode <> 'manual' AND j.status IN {Outstanding}) AS any_outstanding,
                        bool_or(j.mode = 'recurring' AND j.status IN {Outstanding}) AS recurring_outstanding,
                        min(j.window_start) FILTER (WHERE j.mode = 'recurring' AND j.status = 'abandoned') AS abandoned_from,
-                       array_agg(j.id) FILTER (WHERE j.mode = 'recurring' AND j.status = 'abandoned') AS abandoned
+                       array_agg(j.id) FILTER (WHERE j.mode = 'recurring' AND j.status = 'abandoned') AS abandoned,
+                       min(j.window_start) FILTER (WHERE j.mode = 'recurring') AS open_recurring_from,
+                       bool_or(j.mode = 'manual' AND j.status IN {Outstanding}) AS looking,
+                       bool_or(j.mode = 'manual' AND j.status = 'abandoned') AS look_given_up
                 FROM {table} AS j
                 WHERE j.queue = c.queue AND j.owner = c.owner AND j.type = c.type
-                  AND j.status <> 'completed' AND j.mode IN ('initial', 'recurring')
+                  AND j.status <> 'completed' AND (j.mode IN ('initial', 'recurring') OR {IsLook("j")})
             ) AS o ON true
             WHERE c.queue = @queue AND c.owner = ANY(@owners)
             """;
@@ -566,6 +649,9 @@ internal sealed class JobSql
             $"""
             WITH forgotten AS (
                 DELETE FROM {coverage} WHERE queue = @queue AND owner = @owner
+            ),
+            unlooked AS (
+                DELETE FROM {looks} WHERE queue = @queue AND owner = @owner
             ),
             unnamed AS (
                 DELETE FROM {owners} WHERE queue = @queue AND owner = @owner
@@ -729,9 +815,18 @@ internal sealed class JobSql
     /// <summary>Saves a page as <see cref="Checkpoint"/> does, and runs now the jobs of the queue that failed before the attempt began.</summary>
     public string CheckpointWaking { get; }
 
+    /// <summary>Saves a page of a second look as <see cref="Checkpoint"/> does, with what the page found.</summary>
+    public string CheckpointLook { get; }
+
     public string Heartbeat { get; }
 
     public string Complete { get; }
+
+    /// <summary>Ends a job of a second look as <see cref="Complete"/> does, and returns what the look has found so far.</summary>
+    public string CompleteLook { get; }
+
+    /// <summary>Starts the second look of owners that have none yet, from now on.</summary>
+    public string StartLooks { get; }
 
     public string Settle { get; }
 

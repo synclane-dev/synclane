@@ -91,7 +91,8 @@ internal sealed class MonitorSql
                        count(*) FILTER (WHERE status = 'deferred') AS deferred,
                        count(*) FILTER (WHERE status = 'abandoned') AS abandoned,
                        min(next_run_at) FILTER (
-                           WHERE status = 'pending' AND next_run_at <= @now AND mode <> 'initial' AND NOT {JobSql.PausedOver(schema, "j")}) AS due_since
+                           WHERE status = 'pending' AND next_run_at <= @now AND mode <> 'initial' AND NOT {JobSql.IsLook("j")}
+                             AND NOT {JobSql.PausedOver(schema, "j")}) AS due_since
                 FROM {jobs} AS j
                 WHERE status <> 'completed'
                 GROUP BY queue
