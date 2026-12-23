@@ -18,7 +18,7 @@ Run the PostgreSQL tests before calling any change to storage, running or the pu
 
 `docs/schema.sql` is generated. After adding a migration, regenerate it from `SyncLaneSchema.Script()`; `OptionsTests` fails until you do.
 
-`src/SyncLane.Cli/.mcp/server.json` names the version twice, as the MCP Registry needs it, `README.md` names it under "Project status" and `docs/ai.md` in an example. When `Directory.Build.props` changes version, change them all; `ConventionTests` fails until you do.
+`src/SyncLane.Cli/.mcp/server.json` names the version twice, as the MCP Registry needs it, `README.md` names it under "Project status", and every `dnx SyncLane.Cli@…` in the documentation names it too, since `dnx` without a version runs the one a machine already has. When `Directory.Build.props` changes version, change them all; `ConventionTests` fails until you do.
 
 `llms-full.txt` is generated from the pages `llms.txt` links to. After changing one of them, run `SYNCLANE_WRITE_LLMS=1 dotnet test --filter "FullyQualifiedName~LlmsTextTests"`; `LlmsTextTests` fails until you do. `context7.json` tells Context7 which folders to read and the rules it gives assistants; keep its rules true when the API changes.
 
