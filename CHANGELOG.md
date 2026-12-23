@@ -19,6 +19,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - An answer that is only `{}` has no records, as `[]` has none. Some APIs leave an empty list out, and every window in which nothing had changed failed with `SL5103`.
 - `synclane init` took a date in a parameter named like a cursor, such as `after=2026-10-01T00:00:00Z`, for the window and for the cursor at once, and the window was lost from the recipe.
 - `synclane init` left the page size out of a recipe when it found no way to the next page, and did not say that the page was full.
+- After a recurring window was given up, as when an account's credentials are revoked, what it should have read is now read by two windows, like everything else of a type whose `overlap` is at least its `every`. The next window took it over, but the one after that started where the abandoned window had ended, as if it had been read. With numbered pages a change in that stretch could then be missed for good, when records moved between pages while it was read; the longer the account had been disconnected, the longer the stretch, up to a `slice`. The one-year test showed such a stretch on a reconnected account that was left with an order at an old version. See D93.
 
 ## [0.16.0] - 2026-12-24
 

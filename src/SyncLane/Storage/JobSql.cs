@@ -101,9 +101,15 @@ internal sealed class JobSql
         // Planning facts are fixed when a job is created, so the statement that creates jobs also keeps the summary the
         // planner reads. Proposals that already exist are counted too: a job an older instance inserted during a rolling
         // deploy reaches the summary the next time it is proposed. covered_before is the newest end short of covered_to,
-        // so it moves only when covered_to does.
-        string Summarize() =>
+        // so it moves only when covered_to does. A window that takes over from one given up is the first to read what that
+        // one should have, so there it is the start of the one given up, whose end nobody has read up to.
+        string Summarize(bool replaces) =>
             $"""
+            taken_over AS (
+                {(replaces
+                    ? "SELECT owner, type, min(window_start) AS window_start FROM replaced GROUP BY owner, type"
+                    : "SELECT NULL::text AS owner, NULL::text AS type, NULL::timestamptz AS window_start WHERE false")}
+            ),
             existing AS (
                 SELECT j.owner, j.type, j.mode, j.status, j.window_start, j.window_end, j.created_at, j.completed_at
                 FROM {table} AS j
@@ -118,7 +124,7 @@ internal sealed class JobSql
                        bool_or(s.mode = 'initial'),
                        min(s.window_start) FILTER (WHERE s.mode = 'initial'),
                        max(s.window_end),
-                       max(s.window_end) FILTER (WHERE s.window_end < s.newest),
+                       GREATEST(max(s.window_end) FILTER (WHERE s.window_end < s.newest), min(t.window_start)),
                        max(s.created_at),
                        max(s.created_at) FILTER (WHERE s.mode = 'recurring'),
                        max(s.window_end) FILTER (WHERE s.status = 'completed'),
@@ -128,14 +134,15 @@ internal sealed class JobSql
                             UNION ALL
                             SELECT owner, type, mode, status, window_start, window_end, created_at, completed_at FROM existing) AS u
                       WHERE u.mode IN ('initial', 'recurring')) AS s
+                LEFT JOIN taken_over AS t ON t.owner = s.owner AND t.type = s.type
                 GROUP BY s.owner, s.type
                 ON CONFLICT (queue, owner, type) DO UPDATE
                 SET has_initial = c.has_initial OR excluded.has_initial,
                     initial_from = LEAST(c.initial_from, excluded.initial_from),
                     covered_to = GREATEST(c.covered_to, excluded.covered_to),
-                    covered_before = CASE WHEN excluded.covered_to > c.covered_to OR c.covered_to IS NULL
-                                          THEN GREATEST(c.covered_to, excluded.covered_before)
-                                          ELSE c.covered_before END,
+                    covered_before = CASE WHEN NOT coalesce(excluded.covered_to > c.covered_to, c.covered_to IS NULL) THEN c.covered_before
+                                          WHEN (c.owner, c.type) IN (SELECT owner, type FROM taken_over) THEN excluded.covered_before
+                                          ELSE GREATEST(c.covered_to, excluded.covered_before) END,
                     last_planned_at = GREATEST(c.last_planned_at, excluded.last_planned_at),
                     last_recurring_at = GREATEST(c.last_recurring_at, excluded.last_recurring_at),
                     completed_to = GREATEST(c.completed_to, excluded.completed_to),
@@ -156,6 +163,7 @@ internal sealed class JobSql
             replaced AS (
                 DELETE FROM {table}
                 WHERE id = ANY(@replaced) AND queue = @queue AND mode = 'recurring' AND status = 'abandoned'
+                RETURNING owner, type, window_start
             ),
             inserted AS (
                 INSERT INTO {table}
@@ -165,7 +173,7 @@ internal sealed class JobSql
                 ON CONFLICT (queue, owner, type, dedup_key) DO NOTHING
                 RETURNING id, owner, type, mode, status, window_start, window_end, created_at, completed_at
             ),
-            {Summarize()}
+            {Summarize(replaces: true)}
             {result}
             """;
 
@@ -251,7 +259,7 @@ internal sealed class JobSql
                 ON CONFLICT (queue, owner, type, dedup_key) DO NOTHING
                 RETURNING id, owner, type, mode, status, window_start, window_end, created_at, completed_at
             ),
-            {Summarize()}
+            {Summarize(replaces: false)}
             SELECT count(*)::int FROM inserted
             """;
 

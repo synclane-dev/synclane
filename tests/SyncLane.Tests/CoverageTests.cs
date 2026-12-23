@@ -59,6 +59,55 @@ public class CoverageTests : PostgresTest
         Assert.Equal(Today.AddHours(11), afterTheFix.WindowStart);
     }
 
+    /// <summary>
+    /// An overlap as long as the period asks for every record in two windows. The window that takes over from one given up
+    /// is the first to read what that one should have, so the window after it reads that again. It did not: the end of the
+    /// window nobody had read passed for the end of one that was.
+    /// </summary>
+    [PostgresTheory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public async Task What_a_window_took_over_from_one_that_was_given_up_is_read_by_the_next_window_too(int givenUp)
+    {
+        var queue = Orders(overlap: Every);
+        await PlanAtAsync(queue, 9, 0);
+        await CompleteEverythingAsync();
+        for (var period = 1; period <= givenUp; period++)
+        {
+            await PlanAtAsync(queue, 9, period * 15);
+            await ExecuteAsync($"UPDATE {Schema}.jobs SET status = 'abandoned' WHERE status = 'pending'");
+        }
+
+        await PlanAtAsync(queue, 10, 0);
+        await CompleteEverythingAsync();
+        await PlanAtAsync(queue, 10, 15);
+
+        var again = Assert.Single(await JobsAsync(JobStatus.Pending));
+        Assert.True(again.WindowStart <= Today.AddHours(9), $"9:00 on was read once; the next window starts at {again.WindowStart:HH:mm}");
+        await CompleteEverythingAsync();
+        await PlanAtAsync(queue, 10, 30);
+        Assert.Equal(Today.AddHours(10), Assert.Single(await JobsAsync(JobStatus.Pending)).WindowStart);
+    }
+
+    /// <summary>The older parts of a long window are read from their last page, which skips nothing, so once is enough.</summary>
+    [PostgresFact]
+    public async Task After_a_long_window_that_was_cut_only_its_newest_part_is_read_again()
+    {
+        var queue = Orders(slice: TimeSpan.FromHours(2), overlap: Every);
+        await PlanAtAsync(queue, 0, 15);
+        await CompleteEverythingAsync();
+        await PlanAtAsync(queue, 0, 30);
+        await ExecuteAsync($"UPDATE {Schema}.jobs SET status = 'abandoned' WHERE status = 'pending'");
+        await PlanAtAsync(queue, 9, 0);
+        var newest = (await JobsAsync(JobStatus.Pending)).MaxBy(job => job.WindowEnd)!;
+        await CompleteEverythingAsync();
+
+        await PlanAtAsync(queue, 9, 15);
+
+        Assert.Equal(Today.AddHours(8), newest.WindowStart);
+        Assert.Equal(newest.WindowStart, Assert.Single(await JobsAsync(JobStatus.Pending)).WindowStart);
+    }
+
     [PostgresFact]
     public async Task A_first_window_longer_than_a_slice_is_planned_in_slices_and_the_next_window_continues_from_its_end()
     {
@@ -162,8 +211,8 @@ public class CoverageTests : PostgresTest
         return new QueuePlanner(Store, _clock).PlanAsync(queue, [Owner], CancellationToken.None);
     }
 
-    private static QueueOptions Orders(TimeSpan? slice = null) =>
-        Options(options => options.Windowed<OrderHandler>("orders", TimeSpan.FromDays(60), slice ?? Slice, Every, Overlap));
+    private static QueueOptions Orders(TimeSpan? slice = null, TimeSpan? overlap = null) =>
+        Options(options => options.Windowed<OrderHandler>("orders", TimeSpan.FromDays(60), slice ?? Slice, Every, overlap ?? Overlap));
 
     private static QueueOptions Options(Action<QueueOptions> configure) =>
         new SyncLaneOptions().AddQueue(Queue, configure).Queue(Queue);
