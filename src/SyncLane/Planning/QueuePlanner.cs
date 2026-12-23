@@ -30,6 +30,14 @@ internal sealed class QueuePlanner(JobStore store, TimeProvider time)
                 now))
             .ToList();
 
+        var asked = owners
+            .SelectMany(owner => queue.Types.Select(type => type.Rule is WindowedRule rule
+                ? SecondLook.PlanAsked(owner, type, rule, coverage.GetValueOrDefault(new CoverageKey(owner.Key, type.Name), TypeCoverage.None))
+                : null))
+            .OfType<AskedPlan>()
+            .ToList();
+        missing.AddRange(asked.SelectMany(look => look.Jobs));
+
         var planned = await store.EnqueueAsync(queue.Name, missing, now, cancellationToken);
 
         // A second look starts from now on: what was read before is not looked at again. Once per owner and type.
@@ -42,6 +50,10 @@ internal sealed class QueuePlanner(JobStore store, TimeProvider time)
             .ToList();
         if (starting.Count > 0)
             await store.StartLooksAsync(queue.Name, starting, now, cancellationToken);
+
+        // After their jobs: a round that dies in between plans the same jobs again, which the unique index drops.
+        if (asked.Count > 0)
+            await store.MarkAskedAsync(queue.Name, asked, cancellationToken);
 
         return planned;
     }

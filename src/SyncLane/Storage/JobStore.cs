@@ -315,11 +315,15 @@ internal sealed class JobStore(NpgsqlDataSource dataSource, JobSql sql) : IAsync
     public async Task<Hold> CheckpointLookAsync(
         Job lease, string? cursor, JobPage page, DateTimeOffset now, DateTimeOffset leaseExpiresAt, CancellationToken cancellationToken)
     {
-        await using var command = Held(sql.CheckpointLook, lease, now);
+        var asked = SecondLook.IsAsked(lease.DedupKey!);
+        await using var command = Held(asked ? sql.CheckpointAskedLook : sql.CheckpointLook, lease, now);
         command.Parameters.Add(Text("cursor", cursor));
         command.Parameters.AddWithValue("processed", page.Processed);
         command.Parameters.AddWithValue("lease_expires_at", leaseExpiresAt.ToUniversalTime());
-        command.Parameters.AddWithValue("day", SecondLook.DayOf(lease.DedupKey!));
+        if (asked)
+            command.Parameters.AddWithValue("asked_at", SecondLook.AskedAt(lease.DedupKey!));
+        else
+            command.Parameters.AddWithValue("day", SecondLook.DayOf(lease.DedupKey!));
         command.Parameters.Add(new NpgsqlParameter("missing", NpgsqlDbType.Bigint) { Value = Found(page.Missing) });
         command.Parameters.Add(new NpgsqlParameter("outdated", NpgsqlDbType.Bigint) { Value = Found(page.Outdated) });
         return HoldOf(await command.ExecuteScalarAsync(cancellationToken));
@@ -377,14 +381,18 @@ internal sealed class JobStore(NpgsqlDataSource dataSource, JobSql sql) : IAsync
     public async Task<LookFound?> CompleteLookAsync(
         Job lease, DateTimeOffset now, CancellationToken cancellationToken, PagesRun pages = default)
     {
-        await using var command = Held(sql.CompleteLook, lease, now);
+        var asked = SecondLook.IsAsked(lease.DedupKey!);
+        await using var command = Held(asked ? sql.CompleteAskedLook : sql.CompleteLook, lease, now);
         AddPages(command, pages);
-        command.Parameters.AddWithValue("few", SecondLook.FewRecords);
+        if (asked)
+            command.Parameters.AddWithValue("asked_at", SecondLook.AskedAt(lease.DedupKey!));
+        else
+            command.Parameters.AddWithValue("few", SecondLook.FewRecords);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         await reader.ReadAsync(cancellationToken);
         return reader.GetInt32(0) == 0
             ? null
-            : new LookFound(Count(1) ?? 0, Count(2), Count(3));
+            : new LookFound(Count(1) ?? 0, Count(2), Count(3), Moment(reader, 4));
 
         long? Count(int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetInt64(ordinal);
     }
@@ -522,8 +530,14 @@ internal sealed class JobStore(NpgsqlDataSource dataSource, JobSql sql) : IAsync
                 CoveredBefore = Moment(reader, 5),
                 CompletedTo = Moment(reader, 12),
                 OpenRecurringFrom = Moment(reader, 13),
+                OpenHistoryTo = Moment(reader, 20),
                 Look = Moment(reader, 14) is { } seenTo
                     ? new LookState(seenTo, Moment(reader, 15)!.Value, Moment(reader, 16), reader.GetBoolean(17), reader.GetBoolean(18), reader.GetBoolean(19))
+                    {
+                        Ask = Moment(reader, 21) is { } askedAt
+                            ? new LookAsk(askedAt, Moment(reader, 22)!.Value, reader.IsDBNull(23) ? null : reader.GetString(23))
+                            : null
+                    }
                     : null
             };
         }
@@ -539,6 +553,19 @@ internal sealed class JobStore(NpgsqlDataSource dataSource, JobSql sql) : IAsync
         command.Parameters.AddWithValue("now", Slots.WholeSeconds(now).ToUniversalTime());
         command.Parameters.Add(Texts("owners", looks.Select(look => look.Owner)));
         command.Parameters.Add(Texts("types", looks.Select(look => look.Type)));
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public async Task MarkAskedAsync(string queue, IReadOnlyList<AskedPlan> looks, CancellationToken cancellationToken)
+    {
+        await using var command = dataSource.CreateCommand(sql.MarkAsked);
+        command.Parameters.AddWithValue("queue", queue);
+        command.Parameters.Add(Texts("owners", looks.Select(look => look.Owner)));
+        command.Parameters.Add(Texts("types", looks.Select(look => look.Type)));
+        command.Parameters.AddWithValue("asked_at", looks.Select(look => look.At).ToArray());
+        command.Parameters.AddWithValue("from", looks.Select(look => look.From).ToArray());
+        command.Parameters.AddWithValue("to", looks.Select(look => look.To).ToArray());
+        command.Parameters.AddWithValue("jobs", looks.Select(look => look.Jobs.Count).ToArray());
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 

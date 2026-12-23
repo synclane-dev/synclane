@@ -35,7 +35,10 @@ internal sealed class JobSql
     /// <summary>Whether the job aliased <paramref name="job"/> belongs to a second look (<see cref="Planning.SecondLook"/>).</summary>
     public static string IsLook(string job) => $"starts_with(coalesce({job}.dedup_key, ''), '{Planning.SecondLook.KeyPrefix}')";
 
-    private const string Outstanding = "('pending', 'running', 'failed', 'deferred')";
+    /// <summary>Whether the job aliased <paramref name="job"/> belongs to a look somebody asked for.</summary>
+    public static string IsAskedLook(string job) => $"starts_with(coalesce({job}.dedup_key, ''), '{Planning.SecondLook.AskedPrefix}')";
+
+    public const string Outstanding = "('pending', 'running', 'failed', 'deferred')";
 
     private static readonly string[] ColumnNames =
     [
@@ -358,8 +361,8 @@ internal sealed class JobSql
             """;
 
         // A page of a second look also adds what it found, in the same statement: a look can be handed back between pages
-        // and go on in another process. The first page of a day's look starts its counts and its way again.
-        CheckpointLook =
+        // and go on in another process.
+        string CheckpointLookStatement(string noted) =>
             $"""
             WITH kept AS (
                 UPDATE {table} AS j
@@ -373,7 +376,15 @@ internal sealed class JobSql
                 RETURNING j.queue, j.owner, j.type, j.window_start, {PausedOver(schema, "j")} AS paused
             ),
             noted AS (
-                UPDATE {looks} AS v
+                {noted}
+            )
+            SELECT paused FROM kept
+            """;
+
+        // The first page of a day's look starts its counts and its way again.
+        CheckpointLook = CheckpointLookStatement(
+            $"""
+            UPDATE {looks} AS v
                 SET day = @day,
                     looked_to = CASE WHEN v.day = @day THEN v.looked_to ELSE k.window_start END,
                     looked_at = @now,
@@ -382,9 +393,19 @@ internal sealed class JobSql
                     outdated = CASE WHEN v.day = @day THEN v.outdated ELSE 0 END + @outdated
                 FROM kept AS k
                 WHERE v.queue = k.queue AND v.owner = k.owner AND v.type = k.type
-            )
-            SELECT paused FROM kept
-            """;
+            """);
+
+        // The counts of a look somebody asked for began when it was asked, which names it: a job left over from an
+        // earlier one adds nothing.
+        CheckpointAskedLook = CheckpointLookStatement(
+            $"""
+            UPDATE {looks} AS v
+                SET asked_records = v.asked_records + @processed,
+                    asked_missing = v.asked_missing + @missing,
+                    asked_outdated = v.asked_outdated + @outdated
+                FROM kept AS k
+                WHERE v.queue = k.queue AND v.owner = k.owner AND v.type = k.type AND v.asked_at = @asked_at
+            """);
 
         // The first page a job saves after a failed attempt shows the API answers again, so the jobs of its queue that
         // failed before this attempt began run now instead of sleeping out their delay: after an outage they would wake
@@ -492,7 +513,36 @@ internal sealed class JobSql
                     outdated = coalesce(s.outdated + excluded.outdated, s.outdated, excluded.outdated)
             )
             """,
-            "SELECT (SELECT count(*)::int FROM done), (SELECT records FROM noted), (SELECT missing FROM noted), (SELECT outdated FROM noted)");
+            """
+            SELECT (SELECT count(*)::int FROM done), n.records, n.missing, n.outdated, (SELECT d.window_end FROM done AS d WHERE d.window_end = n.day)
+            FROM (SELECT 1) AS one LEFT JOIN noted AS n ON true
+            """);
+
+        // A look somebody asked for is counted for them only. It says nothing about how often the first reading misses
+        // records, since it reads days a daily look has read or is about to.
+        CompleteAskedLook = CompleteStatement(
+            $"""
+            noted AS (
+                UPDATE {looks} AS v
+                SET asked_done = v.asked_done + 1
+                FROM done AS d
+                WHERE v.queue = d.queue AND v.owner = d.owner AND v.type = d.type AND v.asked_at = @asked_at
+                RETURNING v.asked_to, v.asked_jobs, v.asked_done, v.asked_records, v.asked_missing, v.asked_outdated
+            )
+            """,
+            """
+            SELECT (SELECT count(*)::int FROM done), n.asked_records, n.asked_missing, n.asked_outdated,
+                   CASE WHEN n.asked_done >= n.asked_jobs THEN n.asked_to END
+            FROM (SELECT 1) AS one LEFT JOIN noted AS n ON true
+            """);
+
+        MarkAsked =
+            $"""
+            UPDATE {looks} AS v
+            SET asked_from = a.from_, asked_to = a.to_, asked_jobs = a.jobs
+            FROM unnest(@owners, @types, @asked_at, @from, @to, @jobs) AS a(owner, type, at, from_, to_, jobs)
+            WHERE v.queue = @queue AND v.owner = a.owner AND v.type = a.type AND v.asked_at = a.at AND v.asked_to IS NULL
+            """;
 
         StartLooks =
             $"""
@@ -639,7 +689,11 @@ internal sealed class JobSql
                    v.day,
                    v.small,
                    coalesce(o.looking, false),
-                   coalesce(o.look_given_up, false)
+                   coalesce(o.look_given_up, false),
+                   o.open_history_to,
+                   CASE WHEN v.asked_to IS NULL THEN v.asked_at END,
+                   v.asked_from,
+                   v.asked_by
             FROM {coverage} AS c
             LEFT JOIN {looks} AS v ON v.queue = c.queue AND v.owner = c.owner AND v.type = c.type
             LEFT JOIN LATERAL (
@@ -649,10 +703,11 @@ internal sealed class JobSql
                        array_agg(j.id) FILTER (WHERE j.mode = 'recurring' AND j.status = 'abandoned') AS abandoned,
                        min(j.window_start) FILTER (WHERE j.mode = 'recurring') AS open_recurring_from,
                        bool_or(j.mode = 'manual' AND j.status IN {Outstanding}) AS looking,
-                       bool_or(j.mode = 'manual' AND j.status = 'abandoned') AS look_given_up
+                       bool_or(j.mode = 'manual' AND j.status = 'abandoned') AS look_given_up,
+                       max(j.window_end) FILTER (WHERE j.mode = 'initial' AND j.status IN {Outstanding}) AS open_history_to
                 FROM {table} AS j
                 WHERE j.queue = c.queue AND j.owner = c.owner AND j.type = c.type
-                  AND j.status <> 'completed' AND (j.mode IN ('initial', 'recurring') OR {IsLook("j")})
+                  AND j.status <> 'completed' AND (j.mode IN ('initial', 'recurring') OR {IsLook("j")} AND NOT {IsAskedLook("j")})
             ) AS o ON true
             WHERE c.queue = @queue AND c.owner = ANY(@owners)
             """;
@@ -830,12 +885,21 @@ internal sealed class JobSql
     /// <summary>Saves a page of a second look as <see cref="Checkpoint"/> does, with what the page found.</summary>
     public string CheckpointLook { get; }
 
+    /// <summary><see cref="CheckpointLook"/> for a look somebody asked for.</summary>
+    public string CheckpointAskedLook { get; }
+
     public string Heartbeat { get; }
 
     public string Complete { get; }
 
     /// <summary>Ends a job of a second look as <see cref="Complete"/> does, and returns what the look has found so far.</summary>
     public string CompleteLook { get; }
+
+    /// <summary><see cref="CompleteLook"/> for a look somebody asked for.</summary>
+    public string CompleteAskedLook { get; }
+
+    /// <summary>Notes what the planned looks somebody asked for cover, and in how many jobs.</summary>
+    public string MarkAsked { get; }
 
     /// <summary>Starts the second look of owners that have none yet, from now on.</summary>
     public string StartLooks { get; }

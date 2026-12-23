@@ -82,4 +82,9 @@ public sealed record OwnerFreshness
     /// page yet, or the type takes none: then nobody has checked whether something is missing.
     /// </summary>
     public LookResult? LastLook { get; init; }
+
+    /// <summary>
+    /// The latest look somebody asked for with <see cref="ISyncLaneMonitor.VerifyAsync"/>. <c>null</c> when nobody did.
+    /// </summary>
+    public Verification? LastVerification { get; init; }
 }

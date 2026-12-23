@@ -118,6 +118,8 @@ public static class Steps
     public static async Task RefreshAsync(ISyncLaneMonitor monitor, ISyncLane syncLane, Shop shop, User user)
     {
         await monitor.SyncNowAsync("shop.stores", owner: shop.Id.ToString(), type: "orders", by: user.Id);
+
+        await monitor.VerifyAsync("shop.stores", owner: shop.Id.ToString(), type: "orders", by: user.Id);
         await syncLane.PlanAsync("shop.stores", new JobOwner(shop.Id.ToString(), Name: shop.Name));
         var progress = await syncLane.GetProgressAsync("shop.stores", shop.Id.ToString());
     }

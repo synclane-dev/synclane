@@ -259,6 +259,28 @@ internal sealed partial class SyncLaneMonitor(
         return SyncResult<long>.Success(id);
     }
 
+    public async Task<SyncResult<Verification>> VerifyAsync(
+        string queue, string owner, string type, DateTimeOffset? from = null, string? by = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(queue);
+        ArgumentNullException.ThrowIfNull(owner);
+        ArgumentException.ThrowIfNullOrWhiteSpace(type);
+
+        // An hour of grace: "30 days ago" was worked out a moment before it arrives here, perhaps on another clock.
+        var now = time.GetUtcNow();
+        if (from is { } start && (start >= now || start < now - Planning.SecondLook.Furthest - TimeSpan.FromHours(1)))
+            return SyncResult<Verification>.Failure(SyncLaneErrors.VerifyFromInvalid(start, Planning.SecondLook.Furthest));
+
+        var (planned, look) = await monitor.VerifyAsync(queue, owner, type, from ?? now - Planning.SecondLook.Usual, Who(by), now, cancellationToken);
+        if (look is null)
+            return SyncResult<Verification>.Failure(planned
+                ? SyncLaneErrors.TypeNotVerified(queue, type)
+                : SyncLaneErrors.OwnerTypeNotPlanned(queue, owner, type));
+
+        LogVerify(type, queue, owner, look.From);
+        return SyncResult<Verification>.Success(look);
+    }
+
     public async Task<SyncResult<int>> PauseAsync(
         string queue, string? owner, string reason, string? by = null, DateTimeOffset? until = null, CancellationToken cancellationToken = default)
     {
@@ -477,4 +499,7 @@ internal sealed partial class SyncLaneMonitor(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Sync-now job {Id} {How} for owner {Owner}, type {Type} on queue {Queue}.")]
     private partial void LogSyncNow(long id, string how, string queue, string owner, string type);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "{JobType} of owner {Owner} on queue {Queue} is read again from {From:O} on, as somebody asked.")]
+    private partial void LogVerify(string jobType, string queue, string owner, DateTimeOffset from);
 }

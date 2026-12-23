@@ -118,6 +118,12 @@ public static class SyncErrorCodes
     /// <summary>A retention period set from the monitor names no usable application or is out of range.</summary>
     public const string RetentionInvalid = "SL3019";
 
+    /// <summary>A look was asked for whose job type takes none.</summary>
+    public const string TypeNotVerified = "SL3020";
+
+    /// <summary>A look was asked for from a moment that is not in the past or too long ago.</summary>
+    public const string VerifyFromInvalid = "SL3021";
+
     /// <summary>A job with the same owner, type and dedup key already exists.</summary>
     public const string JobAlreadyExists = "SL3101";
 

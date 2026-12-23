@@ -279,6 +279,27 @@ public class EndpointTests : PostgresTest
     }
 
     [PostgresFact]
+    public async Task A_look_is_asked_for_over_http_and_only_where_changes_are_allowed()
+    {
+        await using var app = await StartAsync();
+        await ExecuteAsync($"INSERT INTO {Schema}.coverage (queue, owner, type) VALUES ('{Queue}', 'a', 'orders'), ('{Queue}', 'a', 'products')");
+        await ExecuteAsync($"INSERT INTO {Schema}.looks (queue, owner, type, seen_to, looked_to) VALUES ('{Queue}', 'a', 'orders', now(), now())");
+        (string, string) action = (SyncLaneEndpointOptions.ActionHeader, "1");
+        var from = Uri.EscapeDataString(DateTimeOffset.UtcNow.AddDays(-2).ToString("O", CultureInfo.InvariantCulture));
+
+        var withoutHeader = await SendAsync(app, "POST", $"/synclane/verify?queue={Queue}&owner=a&type=orders", IPAddress.Loopback);
+        var asked = await SendAsync(app, "POST", $"/synclane/verify?queue={Queue}&owner=a&type=orders&from={from}", IPAddress.Loopback, action);
+        var refused = await SendAsync(app, "POST", $"/synclane/verify?queue={Queue}&owner=a&type=products", IPAddress.Loopback, action);
+        var unknown = await SendAsync(app, "POST", $"/synclane/verify?queue={Queue}&owner=b&type=orders", IPAddress.Loopback, action);
+        var shown = await SendAsync(app, "GET", "/synclane/freshness?owner=a", IPAddress.Loopback);
+
+        Assert.Equal((400, 200, 400, 404), (withoutHeader.Status, asked.Status, refused.Status, unknown.Status));
+        Assert.Contains("\"to\":null,\"finished\":false,\"records\":0", asked.Body);
+        Assert.Contains("\"code\":\"SL3020\"", refused.Body);
+        Assert.Contains("\"lastVerification\":{\"askedAt\"", shown.Body);
+    }
+
+    [PostgresFact]
     public async Task Actions_are_searched_and_counted_over_http_and_other_pages_carry_no_total()
     {
         await using var app = await StartAsync();
@@ -346,7 +367,7 @@ public class EndpointTests : PostgresTest
             .Where(description => description.RelativePath!.StartsWith("synclane/", StringComparison.Ordinal))
             .ToList();
 
-        Assert.Equal(28, descriptions.Count);
+        Assert.Equal(29, descriptions.Count);
         Assert.All(descriptions, description => Assert.Contains(
             description.ActionDescriptor.EndpointMetadata.OfType<ITagsMetadata>(), tags => tags.Tags.Contains("SyncLane")));
         var overview = Assert.Single(descriptions, description => description.RelativePath == "synclane/overview");

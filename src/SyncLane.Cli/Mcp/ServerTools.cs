@@ -587,7 +587,8 @@ internal sealed partial class ServerTools(ServerConnection server, TimeProvider 
             report.Line(heading, $"{Clean(row.Type)} on {Clean(row.Queue)}: data reaches {(row.DataUntil is { } until ? At(until) : "nothing yet, no job has completed")}; " +
                 $"last completed {(row.LastCompletedAt is { } completed ? At(completed) : "never")}; {Open(row, next)}" +
                 (row.HistoryTotal > 0 ? $"; history {row.HistoryCompleted} of {row.HistoryTotal} slices loaded" : "") +
-                (row.LastLook is { } look ? $"; {Look(look)}." : ".") + Says(row.Error));
+                (row.LastLook is { } look ? $"; {Look(look)}" : "") +
+                (row.LastVerification is { } asked ? $"; {Asked(asked)}." : ".") + Says(row.Error));
 
             if (row.Code is not null)
                 codes.Add(row.Code);
@@ -682,9 +683,16 @@ internal sealed partial class ServerTools(ServerConnection server, TimeProvider 
     /// <summary>An unfinished or empty look is said to be one: neither shows that nothing is missing.</summary>
     private string Look(LookAnswer look) =>
         $"{(look.Finished ? "read a second time" : "being read a second time, so far")} up to {At(look.LookedTo)}, " +
-        (look.Records == 0
-            ? "which returned no records and so confirms nothing"
-            : $"{Some(look.Records, "record")}, " + (look.Missing is { } missing ? $"{missing} of them missing before and {look.Outdated ?? 0} outdated" : "not known how many were missing"));
+        Found(look.Records, look.Missing, look.Outdated);
+
+    private string Asked(VerificationAnswer look) =>
+        $"a look asked for {At(look.AskedAt)} from {At(look.From)} on " +
+        (look.To is null ? "waits to be planned" : (look.Finished ? "is done: " : "is still under way, so far: ") + Found(look.Records, look.Missing, look.Outdated));
+
+    private static string Found(long records, long? missing, long? outdated) =>
+        records == 0
+            ? "no records, which confirms nothing"
+            : $"{Some(records, "record")}, " + (missing is { } lacked ? $"{lacked} of them missing before and {outdated ?? 0} outdated" : "not known how many were missing");
 
     private static string Open(FreshnessAnswer row, string next) => row.Status switch
     {

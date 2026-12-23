@@ -129,6 +129,9 @@ public static partial class SyncLaneEndpoints
             repairs.MapPost("/sync-now", SyncNowAsync)
                 .Produces<long>().WithName(names + "SyncNow")
                 .WithSummary("Fetches an owner's new data now, for example on a webhook; a burst of calls is one fetch.");
+            repairs.MapPost("/verify", VerifyAsync)
+                .Produces<Verification>().ProducesProblem(StatusCodes.Status400BadRequest).ProducesProblem(StatusCodes.Status404NotFound).WithName(names + "Verify")
+                .WithSummary("Reads an owner's recent data again, the last seven days or since from, and stores what was missing; lastVerification of /freshness has the result.");
         }
 
         return group;
@@ -272,6 +275,14 @@ public static partial class SyncLaneEndpoints
     {
         var result = await monitor.SyncNowAsync(queue, owner, type, Who(http), http.RequestAborted);
         LogRepair(loggers.CreateLogger(Producer), Who(http), "synced now", $"{queue} {owner} {type}", result.Succeeded);
+        return Answer(result);
+    }
+
+    private static async Task<IResult> VerifyAsync(
+        string queue, string owner, string type, DateTimeOffset? from, ISyncLaneMonitor monitor, HttpContext http, ILoggerFactory loggers)
+    {
+        var result = await monitor.VerifyAsync(queue, owner, type, from, Who(http), http.RequestAborted);
+        LogRepair(loggers.CreateLogger(Producer), Who(http), "verified", $"{queue} {owner} {type}", result.Succeeded);
         return Answer(result);
     }
 

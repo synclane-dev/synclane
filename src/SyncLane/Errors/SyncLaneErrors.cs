@@ -133,7 +133,7 @@ internal static class SyncLaneErrors
 
     public static SyncError OwnerTypeNotPlanned(string queue, string owner, string type) => new(
         SyncErrorCodes.OwnerTypeNotPlanned, SyncErrorKind.NotFound,
-        $"Queue '{queue}' has never planned '{type}' jobs for owner '{owner}', so there is nothing to sync now. Check the " +
+        $"Queue '{queue}' has never planned '{type}' jobs for owner '{owner}', so there is nothing to sync or read again. Check the " +
         "names against GetFreshnessAsync, or let the planner see the owner first (PlanAsync in the application that runs the queue).");
 
     public static SyncError OwnerValueInvalid(string owner, string name, string rule) => new(
@@ -170,6 +170,16 @@ internal static class SyncLaneErrors
         SyncErrorCodes.RetentionInvalid, SyncErrorKind.Validation,
         $"The retention was not set: {problem}. Name the application as the monitor's instances list shows it, and give " +
         "each period from one hour to 400 days, or null to keep what the application's settings say.");
+
+    public static SyncError TypeNotVerified(string queue, string type) => new(
+        SyncErrorCodes.TypeNotVerified, SyncErrorKind.Validation,
+        $"Job type '{type}' on queue '{queue}' does not take second looks. Declare it with verify: true in Windowed, and try " +
+        "again after the next planning round (PlanInterval, a minute by default). A type without windows reads everything on " +
+        "each run anyway: use SyncNowAsync.");
+
+    public static SyncError VerifyFromInvalid(DateTimeOffset from, TimeSpan furthest) => new(
+        SyncErrorCodes.VerifyFromInvalid, SyncErrorKind.Validation,
+        $"A look cannot start at {from:O}. Give a moment in the past, at most {furthest.TotalDays:0} days ago, or leave it out for the last week.");
 
     public static SyncError BudgetLimitInvalid(string budget, string problem) => new(
         SyncErrorCodes.BudgetLimitInvalid, SyncErrorKind.Validation,

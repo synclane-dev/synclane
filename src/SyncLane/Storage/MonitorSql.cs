@@ -9,6 +9,10 @@ internal sealed class MonitorSql
     /// <summary>The sort key of an owner that has never completed anything: before every real moment.</summary>
     public static readonly DateTimeOffset Never = new(1, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
+    /// <summary>What <see cref="MonitorStore"/> reads of a look somebody asked for, from <c>looks AS v</c>.</summary>
+    private const string Asked =
+        "v.asked_at, v.asked_from, v.asked_to, v.asked_to IS NOT NULL AND v.asked_done >= v.asked_jobs, v.asked_records, v.asked_missing, v.asked_outdated";
+
     public MonitorSql(string schema)
     {
         var jobs = $"{schema}.{JobSql.TableName}";
@@ -81,6 +85,36 @@ internal sealed class MonitorSql
             ORDER BY application
             """;
 
+        // One look somebody asked for is under way per owner and type: until it is planned, or while a job of it is still
+        // to run. The lock of sync-now comes first, so of two calls at once the second reads what the first asked. The
+        // moment names the look in its jobs' keys, so it never repeats.
+        Verify =
+            $"""
+            WITH known AS (
+                SELECT 1 FROM {coverage} WHERE queue = @queue AND owner = @owner AND type = @type
+            ),
+            asked AS (
+                UPDATE {looks} AS v
+                SET asked_at = GREATEST(@asked_at, v.asked_at + interval '1 millisecond'), asked_by = @by, asked_from = @from,
+                    asked_to = NULL, asked_jobs = 0, asked_done = 0, asked_records = 0, asked_missing = 0, asked_outdated = 0
+                WHERE v.queue = @queue AND v.owner = @owner AND v.type = @type
+                  AND (v.asked_at IS NULL OR v.asked_to IS NOT NULL AND NOT EXISTS (
+                          SELECT 1 FROM {jobs} AS j
+                          WHERE j.queue = v.queue AND j.owner = v.owner AND j.type = v.type
+                            AND j.status <> 'completed' AND j.status IN {JobSql.Outstanding} AND {JobSql.IsAskedLook("j")}))
+                RETURNING {Asked}
+            ),
+            {Logged("verify", "@queue", "@owner", "@type", "(SELECT count(*) FROM asked)")}
+            SELECT EXISTS (SELECT 1 FROM known), l.*
+            FROM (SELECT 1) AS one
+            LEFT JOIN (
+                SELECT * FROM asked
+                UNION ALL
+                SELECT {Asked} FROM {looks} AS v
+                WHERE v.queue = @queue AND v.owner = @owner AND v.type = @type AND NOT EXISTS (SELECT 1 FROM asked)
+            ) AS l ON true
+            """;
+
         Overview =
             $"""
             WITH open AS (
@@ -144,7 +178,8 @@ internal sealed class MonitorSql
                    c.sort_key,
                    {JobSql.PausedOver(schema, "c")},
                    w.name, w.listed_at,
-                   v.looked_at, v.looked_to, v.looked_to >= v.day, v.records, v.missing, v.outdated
+                   v.looked_at, v.looked_to, v.looked_to >= v.day, v.records, v.missing, v.outdated,
+                   {Asked}
             FROM (
                 SELECT queue, owner, type, completed_to, completed_at, coalesce(completed_to, completed_at, @never) AS sort_key
                 FROM {coverage} AS s
@@ -243,6 +278,7 @@ internal sealed class MonitorSql
                    {JobSql.PausedOver(schema, "r")},
                    w.name, w.listed_at,
                    v.looked_at, v.looked_to, v.looked_to >= v.day, v.records, v.missing, v.outdated,
+                   {Asked},
                    s.group_name,
                    (SELECT count(*) FROM p) > @limit
             FROM shown AS s
@@ -718,6 +754,8 @@ internal sealed class MonitorSql
     public string SyncNowLock { get; }
 
     public string SyncNow { get; }
+
+    public string Verify { get; }
 
     public string Overview { get; }
 

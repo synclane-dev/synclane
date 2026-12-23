@@ -160,9 +160,8 @@ internal sealed partial class JobRunner(
         LogCompleted(job.Id, job.Type, job.ProcessedCount);
 
         // Said once, by the look's last job.
-        var day = SecondLook.DayOf(job.DedupKey!);
-        if (job.WindowEnd >= day && (found.Missing > 0 || found.Outdated > 0))
-            LogFound(job.Id, job.Type, day, found.Records, found.Missing ?? 0, found.Outdated ?? 0);
+        if (found.UpTo is { } upTo && (found.Missing > 0 || found.Outdated > 0))
+            LogFound(job.Id, job.Type, upTo, found.Records, found.Missing ?? 0, found.Outdated ?? 0);
 
         return JobOutcome.Completed;
     }
@@ -315,8 +314,8 @@ internal sealed partial class JobRunner(
     [LoggerMessage(Level = LogLevel.Information, Message = "Job {JobId} ({JobType}) got an answer again after a failed attempt, so {Count} jobs of queue {Queue} that failed before it run now instead of waiting out their delay.")]
     private partial void LogWoke(int count, string queue, long jobId, string jobType);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Job {JobId} ({JobType}) looked again at what changed before {Day:yyyy-MM-dd}: of {Records} records, {Missing} were missing from the destination and {Outdated} were there in an older version. They are stored now.")]
-    private partial void LogFound(long jobId, string jobType, DateTimeOffset day, long records, long missing, long outdated);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Job {JobId} ({JobType}) looked again at what changed before {UpTo:yyyy-MM-dd HH:mm} UTC: of {Records} records, {Missing} were missing from the destination and {Outdated} were there in an older version. They are stored now.")]
+    private partial void LogFound(long jobId, string jobType, DateTimeOffset upTo, long records, long missing, long outdated);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Job {JobId} ({JobType}) completed with {Processed} records.")]
     private partial void LogCompleted(long jobId, string jobType, long processed);

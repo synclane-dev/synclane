@@ -181,6 +181,25 @@ internal sealed record FreshnessAnswer
     public DateTimeOffset? ListedAt { get; init; }
 
     public LookAnswer? LastLook { get; init; }
+
+    public VerificationAnswer? LastVerification { get; init; }
+}
+
+internal sealed record VerificationAnswer
+{
+    public DateTimeOffset AskedAt { get; init; }
+
+    public DateTimeOffset From { get; init; }
+
+    public DateTimeOffset? To { get; init; }
+
+    public bool Finished { get; init; }
+
+    public long Records { get; init; }
+
+    public long? Missing { get; init; }
+
+    public long? Outdated { get; init; }
 }
 
 internal sealed record LookAnswer
