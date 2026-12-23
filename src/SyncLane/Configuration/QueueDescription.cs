@@ -18,4 +18,7 @@ public sealed record JobTypeDescription(string Name, Type Handler)
 
     /// <summary>Whether a windowed type looks again at each finished day.</summary>
     public bool Verify { get; init; }
+
+    /// <summary>How many slices of one owner's history a windowed type reads at once; otherwise 1.</summary>
+    public int Parallel { get; init; } = 1;
 }

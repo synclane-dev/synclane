@@ -290,8 +290,8 @@ public sealed record HttpRecipeRateHeaders
 
     /// <summary>
     /// The window <see cref="Limit"/> counts over, in seconds, as the API's documentation states it: <c>60</c> for "40 a
-    /// minute", <c>1</c> for "0.5 a second". Required with <see cref="RateLimitFormat.Number"/>, since a bare number does
-    /// not say its window; left out with <see cref="RateLimitFormat.Ietf"/>, which carries its own.
+    /// minute", <c>1</c> for "0.5 a second". Required with <see cref="RateLimitFormat.Number"/> and <see cref="RateLimitFormat.UsedOfLimit"/>,
+    /// which do not say their window; left out with <see cref="RateLimitFormat.Ietf"/>, which carries its own.
     /// </summary>
     public int? LimitWindow { get; init; }
 }
@@ -303,6 +303,13 @@ public enum RateLimitFormat
     /// <summary>A number of requests per <see cref="HttpRecipeRateHeaders.LimitWindow"/>, such as <c>40</c>.</summary>
     [JsonStringEnumMemberName("number")]
     Number,
+
+    /// <summary>
+    /// Used of a limit, such as <c>32/40</c>: the limit is 40 per <see cref="HttpRecipeRateHeaders.LimitWindow"/>. For a
+    /// bucket that empties at a steady rate, the window is the seconds a full one takes: 20 for 40 at 2 a second.
+    /// </summary>
+    [JsonStringEnumMemberName("used/limit")]
+    UsedOfLimit,
 
     /// <summary>
     /// The <c>RateLimit-Policy</c> field of the IETF draft, such as <c>"default";q=100;w=60</c>: 100 requests per 60

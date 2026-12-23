@@ -74,6 +74,9 @@ public sealed partial class PostgresSinkOptions
 
     internal RecordIdentity Identity => _keys.Identity;
 
+    /// <summary>Whether an older copy of a record can never end up in the table: it has a version, or never changes.</summary>
+    internal bool KeepsNewest => _keys.ByContent || Identity.Version is not null;
+
     /// <summary>Checks the settings for <paramref name="type"/>, and builds the identity when they can work.</summary>
     internal List<SyncError> Validate(string type, CompiledRecipe? recipe = null)
     {

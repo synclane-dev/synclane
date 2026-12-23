@@ -22,7 +22,7 @@ internal sealed partial class RecipeTools(CliHost host)
     public const string Instructions =
         """
         SyncLane recipes describe, in JSON, how to read one API resource page by page into a database. To write one:
-        1. Read synclane_recipe_guide once; synclane_recipe_schema has every field.
+        1. Call synclane_recipe_guide, then for the parts it names that this API needs; synclane_recipe_schema has every field.
         2. Ask the person for a curl command that works, then call synclane_init with it. It sends that request once and
            writes a draft with a comment beside every field it guessed.
         3. Fix what its notes say, and check the file with synclane_check.
@@ -36,9 +36,13 @@ internal sealed partial class RecipeTools(CliHost host)
            the usual case and a check at its end. Follow it rather than memory, and use only calls it shows.
         Credentials never go in a recipe or in this conversation. If the curl needs a token or key, ask the person to put
         it in an environment variable of this server and write $NAME in the curl instead; synclane_init reads it there.
-        synclane_test names the variables a recipe's credential needs. An error code such as SL5106 is explained by
+        synclane_test names the variables a recipe's credential needs, and takes the names the environment has instead. An error code such as SL5106 is explained by
         synclane_explain_error.
         """;
+
+    private const string OtherNames =
+        "If the environment has them under other names, call again with those names in 'variables'. A variable this server was " +
+        "started without cannot be read: the person sets it and restarts the server.";
 
     /// <summary>A rehearsal's clock moves only while nothing in the process works, so two at once would hold each other up.</summary>
     private static readonly SemaphoreSlim OneRehearsal = new(1, 1);
@@ -96,10 +100,11 @@ internal sealed partial class RecipeTools(CliHost host)
                     ReadOnly = true,
                     OpenWorld = false
                 }),
-                McpServerTool.Create(tools.Guide, new()
+                McpServerTool.Create(tools.RecipeGuidance, new()
                 {
                     Name = "synclane_recipe_guide",
-                    Description = "The guide to writing recipes: paging styles, windows, records, keys, authentication, rate limits, examples.",
+                    Description = "The guide to writing recipes. Call it without parts first, for what every recipe has (request, records, window, paging, " +
+                                  "authentication, rate limits) and the names of the other parts: OAuth 2.0, paging by change time, tables, deleted records.",
                     ReadOnly = true,
                     OpenWorld = false
                 }),
@@ -145,7 +150,7 @@ internal sealed partial class RecipeTools(CliHost host)
         return written is null ? text : $"{text}\n--- {Path.GetFileName(written)} ---\n{await File.ReadAllTextAsync(written, cancellationToken)}";
     }
 
-    public Task<string> TestAsync(
+    public async Task<string> TestAsync(
         [Description("The recipe file, inside the folder.")]
         string file,
         [Description("The owner key to test with, for a recipe that uses {{owner.*}}.")]
@@ -154,12 +159,19 @@ internal sealed partial class RecipeTools(CliHost host)
         string since = "7d",
         [Description("The owner's values, for a recipe that uses {{owner.name}}, such as { \"region\": \"eu\" }. Not secrets.")]
         Dictionary<string, string>? values = null,
+        [Description("Where this server's environment has the credential under other names than the test reads: the name it reads, and the name " +
+                     "to read instead, such as { \"SYNCLANE_SHOP_CLIENT_ID\": \"SHOP_CLIENT_ID\" }. Names only, never a value.")]
+        Dictionary<string, string>? variables = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(file);
-        return Outside(file) is { } outside
-            ? Task.FromResult(Failed(outside))
-            : CaptureAsync(null, captured => TestCommand.RunAsync(file, owner, since, captured, cancellationToken, values));
+        if (Outside(file) is { } outside)
+            return Failed(outside);
+
+        var text = await CaptureAsync(null, captured => TestCommand.RunAsync(
+            file, owner, since, captured.Reading(name => captured.Environment(variables?.GetValueOrDefault(name) ?? name)), cancellationToken, values));
+
+        return text.Contains(CliErrorCodes.CredentialNotGiven, StringComparison.Ordinal) ? $"{text}\n\n{OtherNames}" : text;
     }
 
     public async Task<string> RehearseAsync(
@@ -226,12 +238,15 @@ internal sealed partial class RecipeTools(CliHost host)
 
     public string Schema() => HttpRecipe.JsonSchema;
 
-    public string Guide() => Documents.Read("recipes.md");
+    public string RecipeGuidance(
+        [Description("The parts to read, by the names the first call lists, such as oauth-20 or paging-by-change-time. Leave it out on the first call.")]
+        string[]? parts = null) =>
+        Guide.Recipes.Read(parts);
 
     public string IntegrationGuidance(
         [Description("The parts to read, by the names the first call lists, such as step-3-the-owner-source or step-4b. Leave it out on the first call.")]
         string[]? parts = null) =>
-        IntegrationGuide.Read(parts);
+        Guide.Integrating.Read(parts);
 
     public string ExplainError(
         [Description("The code, such as SL5106.")]

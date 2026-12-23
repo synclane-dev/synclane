@@ -8,6 +8,18 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 - `synclane mcp` has `synclane_integration_guide`: how to add a recipe to a .NET application, for the assistant that has just written one. Until now its tools ended with the recipe, and the code that registers it came from the assistant's memory. The first call returns the assistant's rules, the usual case in full and the names of the other parts; a call with `parts` returns those. It writes nothing and reads nothing of the project: the assistant writes the code, by the project's own rules. See [The tools](docs/ai.md#the-tools).
 - [The short way](docs/integrating.md#the-short-way-one-recipe-in-a-project-that-syncs-nothing-yet) in the integration guide: one API's records in a table of a project that syncs nothing yet, in eight steps, with the owner source, the credential store and the registration in full.
+- `parallel` in `Windowed(...)`: how many slices of one owner's history are read at once. One slice sends one request at a time, so an API that allows 20 a second was used at 3. Against a stand-in with that limit, 50,000 records load in 11 seconds instead of 64 seconds, without a `429`. The default stays 1. A table that compares no versions logs a warning at start-up. Rehearsed with four slices at once through crashes, outages and deploys: no record was lost. See [Using all of the limit](docs/recipes.md#using-all-of-the-limit).
+- `"limitFormat": "used/limit"` reads the limit itself from a header such as `32/40`, so one recipe fits accounts on plans with different limits.
+- `synclane_test` takes `variables`: the names under which the server's environment has a recipe's credential, when they are not the ones the test reads.
+
+### Changed
+
+- `synclane_recipe_guide` answers in parts, as `synclane_integration_guide` does: first what every recipe has and the names of the other parts, then the parts asked for. The whole page was more than some assistants take from one call.
+- The short way in the integration guide says how to choose `horizon`, `slice`, `burst` and `parallel`, and shows a credential store for OAuth 2.0 client credentials. Its default of one year left out records that had not changed for longer.
+
+### Fixed
+
+- The first jobs of an application that had just started could wait up to `PollInterval` (5 seconds): when they were planned before the process listened for changes, no worker heard of them. Workers now look once when listening starts, also after a lost connection.
 
 ## [0.15.0] - 2026-12-23
 

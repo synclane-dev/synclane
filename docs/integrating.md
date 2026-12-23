@@ -24,8 +24,8 @@ The order is fixed: write down what the project does today, answer the questions
 For a project without sync work of its own that needs one API's records in a table, this section is the whole integration. The rest of the page is for more than that: sync work that moves here, business rules on the way ([D1](#d1-handler-or-recipe)), accounts kept in a table ([step 3](#step-3-the-owner-source)), a web and a worker process ([D2](#d2-which-process-does-what)).
 
 1. **Read the project's own rules,** and see where it keeps its connection string and its secrets. The database must be PostgreSQL 14 or later, the target framework .NET 10 or later.
-2. **Settle four things** with the user, or take the default and say so: how far back (`horizon`, a year), how fresh (`every`, 15 minutes), where the API's key is kept (the project's secret store or an environment variable), and what the table is called.
-3. **Have a recipe that passed** `synclane test` and then `synclane rehearse` with the `every`, `overlap` and `slice` you are about to write. It names the budget that keeps it to the API's limit, which a draft of `synclane init` may lack: `"rate": { "budget": "helpdesk" }`. Keep it in `Sync/Recipes`, and copy it to the output:
+2. **Settle four things** with the user, or take the default and say so: how far back (`horizon`), how fresh (`every`, 15 minutes), where the API's key is kept (the project's secret store or an environment variable), and what the table is called. `horizon` goes by the date the window asks for. A list filtered by when records changed, such as products or customers, leaves out every record that has not changed since the horizon, and nothing fails: take one from before the first record, such as ten years. For orders or events, take the years the user needs.
+3. **Have a recipe that passed** `synclane test` and then `synclane rehearse` with the `every`, `overlap` and `slice` you are about to write. It names the budget that keeps it to the API's limit, which a draft of `synclane init` may lack: `"rate": { "budget": "helpdesk" }`. When the API's answers say how many requests are left, or what the limit is, name those headers too ([Reading what the API says](recipes.md#reading-what-the-api-says)). Keep it in `Sync/Recipes`, and copy it to the output:
 
    ```xml
    <ItemGroup>
@@ -57,6 +57,15 @@ For a project without sync work of its own that needs one API's records in a tab
    }
    ```
 
+   Other `auth` types need other values. For OAuth 2.0 with client credentials, `GetAsync` returns both, and SyncLane fetches and renews the access token itself:
+
+   ```csharp
+   public ValueTask<Credential?> GetAsync(CredentialKey key, CancellationToken cancellationToken) =>
+       ValueTask.FromResult(configuration["Shop:ClientId"] is { Length: > 0 } id && configuration["Shop:ClientSecret"] is { Length: > 0 } secret
+           ? new Credential { ClientId = id, ClientSecret = secret }
+           : null);
+   ```
+
 7. **Register it in one place.** The recipe's name in `http.Recipe` is the job type's name in the queue, and the budget's name is the one in the recipe's `rate`. The table is created by the first page, in the schema `synclane` unless `table.Schema` names another.
 
    ```csharp
@@ -67,11 +76,14 @@ For a project without sync work of its own that needs one API's records in a tab
            services.AddSyncLane(configuration.GetSection("SyncLane"), lane =>
            {
                lane.ConnectionString = configuration.GetConnectionString("Default")!;
-               lane.AddBudget("helpdesk", limit: 2, per: TimeSpan.FromSeconds(1));
-               lane.AddQueue("support.helpdesk", queue => queue
-                   .Owners<HelpdeskAccount>()
-                   .Windowed<HttpRecipeHandler>("tickets", horizon: TimeSpan.FromDays(365), slice: TimeSpan.FromDays(30),
-                       every: TimeSpan.FromMinutes(15), overlap: TimeSpan.FromMinutes(15), verify: true));
+               lane.AddBudget("helpdesk", limit: 2, per: TimeSpan.FromSeconds(1), burst: 40);
+               lane.AddQueue("support.helpdesk", queue =>
+               {
+                   queue.Concurrency = 4;
+                   queue.Owners<HelpdeskAccount>()
+                       .Windowed<HttpRecipeHandler>("tickets", horizon: TimeSpan.FromDays(3650), slice: TimeSpan.FromDays(90),
+                           every: TimeSpan.FromMinutes(15), overlap: TimeSpan.FromMinutes(15), verify: true, parallel: 4);
+               });
            });
 
            services.AddSyncLaneHttp(http =>
@@ -88,7 +100,9 @@ For a project without sync work of its own that needs one API's records in a tab
 
    `Program.cs` gets one line, `builder.Services.AddHelpdeskSync(builder.Configuration);`, and `appsettings.json` the application's own name, `"SyncLane": { "Application": "support" }`, with which the queue's name starts.
 
-   - `slice` is what one job reads of the history: long enough that a slice holds records, short enough that it takes minutes at the API's rate.
+   - `AddBudget` states the API's documented limit in full: `burst` is what it takes at once, `limit` per `per` what it takes after that. Here, a bucket of 40 that refills at 2 a second. Without `burst` the bucket is never used, and the first load is slower for it.
+   - `slice` is what one job reads of the history, and costs at least one request even when it is empty: ten years in slices of 90 days are 41 requests, in slices of 30 days 122, a minute at 2 a second. Make it long enough that `horizon / slice` is a few dozen, and short enough that one takes minutes and stays under 1,000 pages (`MaxPagesPerJob`).
+   - `parallel` slices are read at once, on as many slots (`Concurrency`). One at a time is one request at a time, about 3 a second from an API that answers in 300 ms. For an API that allows more, take its requests per second times the seconds an answer takes, and some to spare: 10 for 20 a second. It needs `VersionedBy`.
    - `overlap` is at least `every` when the API pages by number or offset, and at least the delay its documentation states.
    - `verify: true` reads finished days, and slowly the whole history, once more for what the first reading missed. Only a recipe that sends `{{window.end}}` can say what it found and have its history read again. What it costs: [step 5](#step-5-declare-the-queue).
 
@@ -136,7 +150,7 @@ How the rows translate:
 | Q3 | Who is an **owner**: a connected account, store, tenant? Where are they stored, and what is a key that never changes? | The planner plans per owner. A key that changes reloads the owner's history. | The primary key of the table that holds connected accounts. |
 | Q4 | Do several owners share one set of credentials or one rate limit? | Owners that share a limit must share a lane and a budget key. | No: every owner has its own lane and key. |
 | Q5 | What rate limit does the API publish, per account? | It becomes the rate budget. | A generous ceiling with `start: 0.25`; the budget learns below it. |
-| Q6 | How much history is needed, and how many records does the largest owner have per month? | Sets `horizon` and `slice`. One slice is one job, the largest unit of work that cannot be split; a recurring window that grows longer than a slice, after an outage or on a new owner's first day, is read in slices too. | Horizon 30 days and slice 7 days for the trial; raise later, only the gap is fetched. |
+| Q6 | How much history is needed, and how many records does the largest owner have per month? | Sets `horizon` and `slice`. One slice is one job, the largest unit of work that cannot be split, and at least one request; a recurring window that grows longer than a slice, after an outage or on a new owner's first day, is read in slices too. | Horizon 30 days and slice 7 days for the trial; raise later, only the gap is fetched. |
 | Q7 | How fresh must the data be? Can records appear late, with an older date (the API's documentation may say "changes can take up to a minute to show up")? Does the API page by number or offset? | Sets `every` and `overlap`, and a recipe's `window.lateBy`. | `every` 15 minutes, `overlap` 10 minutes; `overlap` at least the delay the documentation states, and at least `every` when the API pages by number or offset. |
 | Q8 | Is the API a plain JSON list, page by page, or does it need business logic (several calls per page, reports, GraphQL, an SDK the project already uses)? | Recipe or handler ([decision D1](#d1-handler-or-recipe)). | Handler, if in doubt. |
 | Q9 | Where do the records go: tables the project already has, or new ones? | The handler or the sink writes them. Writes must be upserts. | The project's own tables, through its own data layer. |
@@ -384,6 +398,7 @@ builder.Services.AddSyncLane(builder.Configuration.GetSection("SyncLane"), lane 
 
 - A new queue's name starts with the application's name, so it cannot meet another application's on the schema. A queue that already runs keeps its name.
 - `Windowed`: history in slices back to `horizon`, newest first, then one job per `every` from where the data ends.
+- `parallel`, on a `Windowed` type: how many slices of one owner's history are read at once, 1 unless you raise it. It speeds up the first load of an API that allows more requests a second than one at a time can send ([Using all of the limit](recipes.md#using-all-of-the-limit)). Raise `queue.Concurrency` with it. The handler or table must compare versions, since an older copy of a record may arrive last. Not for ordered queues.
 - `overlap`: each recurring window starts this much before the last one ended. It catches records that appear late with an older date, so set it to at least the delay the API's documentation states (a recipe with `window.lateBy` logs a warning at start-up when it is shorter), and, when the API pages by number or offset, records that were skipped because others changed while the window was read: a record that leaves its place moves every later one up, and the next page starts a record late. For such an API, set `overlap` to at least `every`, so each record is read by two windows, even after a window that started late and so covered more than a period; a recipe that pages by number over windows with less logs a warning at start-up that says so. History needs no overlap: a recipe that sends `{{window.end}}` reads what is read only once from the last page to the first, which skips nothing. Set `"order": "forward"` in its `pagination` only in the cases [Pagination](recipes.md#pagination) names.
 - `verify: true`, on a `Windowed` type with a handler or with a recipe that uses `WriteToPostgres` (a recipe with a sink of your own is refused, `SL5026`): each finished day is read once more, a day later, and what the first reading missed is stored; the log and the monitor say how many records that were (`LastLook` of `GetFreshnessAsync`). It finds what an API left out of its answer for a while, which no `overlap` covers, for about one request per page of changed records and at least one per owner and day. Set it for data that must be complete, such as orders and payments. It does not replace a right `overlap`: what a look finds arrives up to two days late. When looks find missing records on three or more of the last seven days, `GetProblemsAsync` lists the type with `SL4004`: raise its `overlap`. With a recipe that sends `{{window.end}}` it also reads the whole history again, slowly, for what the first load missed: at most a fifth more requests than the regular windows send, so nothing has to be planned for it. See [A second look at finished days](planning.md#a-second-look-at-finished-days).
 - `Snapshot`: one job that reads everything, then one per `every`. Its table can mark what the list no longer has ([step 4b](#step-4b-a-recipe)).

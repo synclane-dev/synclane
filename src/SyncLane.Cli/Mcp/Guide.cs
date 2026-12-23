@@ -4,23 +4,41 @@ using System.Text.RegularExpressions;
 namespace SyncLane.Cli.Mcp;
 
 /// <summary>
-/// <c>docs/integrating.md</c> in parts, one per heading. The whole page is more than an assistant reads well at once, or
-/// than some take from one tool call. A part is named as links on the page name it, so a link leads to the next call.
+/// A page of <c>docs</c> in parts, one per heading. The whole page is more than an assistant reads well at once, or than
+/// some take from one tool call. A part is named as links on the page name it, so a link leads to the next call.
 /// </summary>
-internal static partial class IntegrationGuide
+internal sealed partial class Guide
 {
-    /// <summary>What an assistant reads before it chooses: its rules, and the integration most projects need.</summary>
-    private static readonly string[] First = ["for-an-ai-assistant-reading-this-page", "the-short-way-one-recipe-in-a-project-that-syncs-nothing-yet"];
+    private readonly string[] _first;
+    private readonly string _elsewhere;
 
-    public static IReadOnlyList<GuidePart> Parts { get; } = Split(Documents.Read("integrating.md"));
+    private Guide(string page, string elsewhere, params string[] first)
+    {
+        Parts = Split(Documents.Read(page));
+        _elsewhere = elsewhere;
+        _first = first;
+    }
+
+    /// <summary>Starts with the assistant's rules, and the integration most projects need.</summary>
+    public static Guide Integrating { get; } = new(
+        "integrating.md", "recipes.md is what synclane_recipe_guide returns",
+        "for-an-ai-assistant-reading-this-page", "the-short-way-one-recipe-in-a-project-that-syncs-nothing-yet");
+
+    /// <summary>Starts with what every recipe has.</summary>
+    public static Guide Recipes { get; } = new(
+        "recipes.md", "integrating.md is what synclane_integration_guide returns",
+        "a-recipe", "fields", "placeholders", "window-formats", "pagination", "authentication", "rate-budgets",
+        "changes-that-show-up-late", "what-a-recipe-can-never-do");
+
+    public IReadOnlyList<GuidePart> Parts { get; }
 
     /// <summary>The first parts and the names of the others, or the parts asked for.</summary>
-    public static string Read(IReadOnlyList<string>? names)
+    public string Read(IReadOnlyList<string>? names)
     {
         if (names is null or { Count: 0 })
-            return $"{string.Join("\n\n", First.Select(name => Find(name)!.Text))}\n\n## The other parts\n\n" +
-                   $"Ask for them by name, several at once if you like. A link such as (#step-3-the-owner-source) names a part; a link " +
-                   $"to another page leads to docs in SyncLane's repository, and recipes.md is what synclane_recipe_guide returns.\n\n{Names()}";
+            return $"{string.Join("\n\n", _first.Select(name => Find(name)!.Text))}\n\n## The other parts\n\n" +
+                   $"Ask for them by name, several at once if you like. A link that starts with # names a part; a link " +
+                   $"to another page leads to docs in SyncLane's repository, and {_elsewhere}.\n\n{Names()}";
 
         var text = new StringBuilder();
         foreach (var name in names)
@@ -30,7 +48,7 @@ internal static partial class IntegrationGuide
     }
 
     /// <summary>A part by its name, with or without the link's '#', or by the start of it that no other shares, such as "step 4b".</summary>
-    private static GuidePart? Find(string name)
+    private GuidePart? Find(string name)
     {
         var wanted = Slug(name.Trim().TrimStart('#'));
         if (Parts.FirstOrDefault(part => part.Name == wanted) is { } exact)
@@ -40,8 +58,8 @@ internal static partial class IntegrationGuide
         return starting is [var only] ? only : null;
     }
 
-    private static string Names() =>
-        string.Join('\n', Parts.Where(part => !First.Contains(part.Name)).Select(part => $"- {part.Name}"));
+    private string Names() =>
+        string.Join('\n', Parts.Where(part => !_first.Contains(part.Name)).Select(part => $"- {part.Name}"));
 
     private static List<GuidePart> Split(string page)
     {
@@ -79,7 +97,7 @@ internal static partial class IntegrationGuide
     private static string Slug(string title) =>
         NotInSlug().Replace(title.ToLowerInvariant(), "").Replace(' ', '-');
 
-    [GeneratedRegex("^#{2,3} (.+)$")]
+    [GeneratedRegex("^#{2,4} (.+)$")]
     private static partial Regex Heading();
 
     [GeneratedRegex(@"[^\p{L}\p{N}\- ]")]

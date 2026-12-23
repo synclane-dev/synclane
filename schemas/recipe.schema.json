@@ -302,15 +302,17 @@
               "description": "How Limit is written. Defaults to Number.",
               "enum": [
                 "number",
+                "used/limit",
                 "ietf"
               ],
               "enumDescriptions": [
                 "A number of requests per LimitWindow, such as \u006040\u0060.",
+                "Used of a limit, such as \u006032/40\u0060: the limit is 40 per LimitWindow. For a bucket that empties at a steady rate, the window is the seconds a full one takes: 20 for 40 at 2 a second.",
                 "The \u0060RateLimit-Policy\u0060 field of the IETF draft, such as \u0060\u0022default\u0022;q=100;w=60\u0060: 100 requests per 60 seconds. Of several policies the tightest counts."
               ]
             },
             "limitWindow": {
-              "description": "The window Limit counts over, in seconds, as the API\u0027s documentation states it: \u006060\u0060 for \u002240 a minute\u0022, \u00601\u0060 for \u00220.5 a second\u0022. Required with Number, since a bare number does not say its window; left out with Ietf, which carries its own.",
+              "description": "The window Limit counts over, in seconds, as the API\u0027s documentation states it: \u006060\u0060 for \u002240 a minute\u0022, \u00601\u0060 for \u00220.5 a second\u0022. Required with Number and UsedOfLimit, which do not say their window; left out with Ietf, which carries its own.",
               "type": "integer"
             }
           },

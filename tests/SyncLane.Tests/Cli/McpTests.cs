@@ -163,12 +163,10 @@ public sealed class McpTests : IDisposable
     }
 
     [Fact]
-    public void The_guide_and_the_error_catalog_are_the_ones_in_docs()
+    public void The_error_catalog_and_the_schema_are_this_version_s()
     {
         var tools = new RecipeTools(Host());
-        var docs = Path.Combine(Repository(), "docs");
 
-        Assert.Equal(File.ReadAllText(Path.Combine(docs, "recipes.md")), tools.Guide());
         Assert.Contains("never planned", tools.ExplainError(SyncErrorCodes.OwnerTypeNotPlanned));
         Assert.Contains("Fix:", tools.ExplainError(" sl6012 "));
         Assert.Contains("not a code this version knows", tools.ExplainError("SL9999"));
@@ -209,18 +207,73 @@ public sealed class McpTests : IDisposable
     }
 
     /// <summary>The parts hold the whole page, and a link on it is a name the tool knows.</summary>
-    [Fact]
-    public void The_parts_of_the_integration_guide_are_the_page_in_docs()
+    [Theory]
+    [InlineData("integrating.md")]
+    [InlineData("recipes.md")]
+    public void The_parts_of_a_guide_are_the_page_in_docs(string file)
     {
-        var page = File.ReadAllText(Path.Combine(Repository(), "docs", "integrating.md")).ReplaceLineEndings("\n");
+        var guide = file == "recipes.md" ? Guide.Recipes : Guide.Integrating;
+        var page = File.ReadAllText(Path.Combine(Repository(), "docs", file)).ReplaceLineEndings("\n");
         var links = System.Text.RegularExpressions.Regex.Matches(page, @"\]\(#([^)]+)\)").Select(link => link.Groups[1].Value).Distinct();
-        var names = IntegrationGuide.Parts.Select(part => part.Name).ToList();
+        var names = guide.Parts.Select(part => part.Name).ToList();
 
         Assert.Equal(page[page.IndexOf("\n## ", StringComparison.Ordinal)..].Where(character => !char.IsWhiteSpace(character)),
-            string.Concat(IntegrationGuide.Parts.Select(part => part.Text)).Where(character => !char.IsWhiteSpace(character)));
+            string.Concat(guide.Parts.Select(part => part.Text)).Where(character => !char.IsWhiteSpace(character)));
         Assert.Equal(names.Count, names.Distinct().Count());
         Assert.All(links, link => Assert.Contains(link, names));
-        Assert.All(IntegrationGuide.Parts, part => Assert.InRange(part.Text.Length, 1, 20_000));
+        Assert.All(guide.Parts, part => Assert.InRange(part.Text.Length, 1, 20_000));
+    }
+
+    [Fact]
+    public async Task The_recipe_guide_starts_with_what_every_recipe_has_and_the_names_of_the_other_parts()
+    {
+        await using var session = await Session.StartAsync(Host());
+
+        var first = await CallAsync(session, "synclane_recipe_guide", []);
+        var parts = await CallAsync(session, "synclane_recipe_guide", new() { ["parts"] = new[] { "oauth-20" } });
+
+        Assert.StartsWith("## A recipe", first);
+        Assert.Contains("## Pagination", first);
+        Assert.Contains("- oauth-20", first);
+        Assert.DoesNotContain("### OAuth 2.0", first);
+        Assert.InRange(first.Length, 1, 25_000);
+        Assert.StartsWith("### OAuth 2.0", parts);
+    }
+
+    [Fact]
+    public async Task Test_reads_a_credential_under_the_name_the_environment_has()
+    {
+        await using var session = await Session.StartAsync(Host().Reading(name => name == "SHOP_TOKEN" ? EnvironmentToken : null));
+        await CallAsync(session, "synclane_init", new() { ["curl"] = $"curl -H 'Authorization: Bearer $SHOP_TOKEN' '{Url}'" });
+
+        var without = await CallAsync(session, "synclane_test", new() { ["file"] = "orders.jsonc" });
+        var asked = System.Text.RegularExpressions.Regex.Match(without, "SYNCLANE_[A-Z_]+").Value;
+        _api.Seen.Clear();
+        var with = await CallAsync(session, "synclane_test", new() { ["file"] = "orders.jsonc", ["variables"] = new Dictionary<string, string> { [asked] = "SHOP_TOKEN" } });
+
+        Assert.Contains(CliErrorCodes.CredentialNotGiven, without);
+        Assert.Contains("'variables'", without);
+        Assert.StartsWith("Done.", with);
+        Assert.DoesNotContain(EnvironmentToken, with);
+        Assert.All(_api.Seen, request => Assert.Equal($"Bearer {EnvironmentToken}", request.Authorization));
+    }
+
+    [Theory]
+    [InlineData("SYNCLANE_REHEARSAL_DB")]
+    [InlineData("synclane_rehearsal_db")]
+    [InlineData(ServerConnection.TokenVariable)]
+    public async Task Test_does_not_read_a_protected_variable_under_another_name(string variable)
+    {
+        var host = Host().Reading(name => name.Equals(variable, StringComparison.OrdinalIgnoreCase) || name == "SHOP_TOKEN" ? EnvironmentToken : null);
+        await using var session = await Session.StartAsync(host);
+        await CallAsync(session, "synclane_init", new() { ["curl"] = $"curl -H 'Authorization: Bearer $SHOP_TOKEN' '{Url}'" });
+        var asked = System.Text.RegularExpressions.Regex.Match(await CallAsync(session, "synclane_test", new() { ["file"] = "orders.jsonc" }), "SYNCLANE_[A-Z_]+").Value;
+        _api.Seen.Clear();
+
+        var text = await CallAsync(session, "synclane_test", new() { ["file"] = "orders.jsonc", ["variables"] = new Dictionary<string, string> { [asked] = variable } });
+
+        Assert.Contains(CliErrorCodes.CredentialNotGiven, text);
+        Assert.Empty(_api.Seen);
     }
 
     [Fact]

@@ -16,6 +16,17 @@ public sealed class HelpdeskCredentials(IConfiguration configuration) : ICredent
         ValueTask.CompletedTask;
 }
 
+public sealed class ShopClientCredentials(IConfiguration configuration) : ICredentialStore
+{
+    public ValueTask<Credential?> GetAsync(CredentialKey key, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(configuration["Shop:ClientId"] is { Length: > 0 } id && configuration["Shop:ClientSecret"] is { Length: > 0 } secret
+            ? new Credential { ClientId = id, ClientSecret = secret }
+            : null);
+
+    public ValueTask SaveRefreshTokenAsync(CredentialKey key, string refreshToken, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+
 public static class HelpdeskSync
 {
     public static IServiceCollection AddHelpdeskSync(this IServiceCollection services, IConfiguration configuration)
@@ -23,11 +34,14 @@ public static class HelpdeskSync
         services.AddSyncLane(configuration.GetSection("SyncLane"), lane =>
         {
             lane.ConnectionString = configuration.GetConnectionString("Default")!;
-            lane.AddBudget("helpdesk", limit: 2, per: TimeSpan.FromSeconds(1));
-            lane.AddQueue("support.helpdesk", queue => queue
-                .Owners<HelpdeskAccount>()
-                .Windowed<HttpRecipeHandler>("tickets", horizon: TimeSpan.FromDays(365), slice: TimeSpan.FromDays(30),
-                    every: TimeSpan.FromMinutes(15), overlap: TimeSpan.FromMinutes(15), verify: true));
+            lane.AddBudget("helpdesk", limit: 2, per: TimeSpan.FromSeconds(1), burst: 40);
+            lane.AddQueue("support.helpdesk", queue =>
+            {
+                queue.Concurrency = 4;
+                queue.Owners<HelpdeskAccount>()
+                    .Windowed<HttpRecipeHandler>("tickets", horizon: TimeSpan.FromDays(3650), slice: TimeSpan.FromDays(90),
+                        every: TimeSpan.FromMinutes(15), overlap: TimeSpan.FromMinutes(15), verify: true, parallel: 4);
+            });
         });
 
         services.AddSyncLaneHttp(http =>

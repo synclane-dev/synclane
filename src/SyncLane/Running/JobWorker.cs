@@ -59,7 +59,25 @@ internal sealed partial class JobWorker(
             .ToArray();
 
         LogStarted(_host, slots.Length, options.Queues.Count);
-        await Task.WhenAll([.. slots, WakeOnNewWorkAsync(working), ObeyPausesAsync(working)]);
+        changes.Started += WakeAll;
+        try
+        {
+            await Task.WhenAll([.. slots, WakeOnNewWorkAsync(working), ObeyPausesAsync(working)]);
+        }
+        finally
+        {
+            changes.Started -= WakeAll;
+        }
+    }
+
+    /// <summary>
+    /// Has every idle slot look once when the feed starts to listen. The first plan is often written before that, and
+    /// without this its jobs waited for the poll interval.
+    /// </summary>
+    private void WakeAll()
+    {
+        foreach (var queue in options.Queues)
+            _signals.Pulse(queue.Name);
     }
 
     /// <summary>

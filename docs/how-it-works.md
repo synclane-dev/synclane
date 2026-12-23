@@ -83,7 +83,7 @@ Jobs are in `synclane.jobs`. The full definition is in [schema.sql](schema.sql).
 | --- | --- |
 | `queue` | The queue. Each queue has its own worker slots and settings. |
 | `owner` | Who the job works for: one connected account. |
-| `lane` | Jobs with the same lane never run at the same time. Defaults to the owner. |
+| `lane` | Jobs with the same lane never run at the same time. Defaults to the owner. With `parallel`, some slices of history run in lanes beside it. |
 | `type` | The job type, which selects the handler. |
 | `mode` | `initial` (first load), `recurring` (periodic refresh) or `manual` (enqueued by hand, or a [second look](planning.md#a-second-look-at-finished-days)). |
 | `status` | `pending`, `running`, `completed`, `failed`, `deferred` or `abandoned`. |

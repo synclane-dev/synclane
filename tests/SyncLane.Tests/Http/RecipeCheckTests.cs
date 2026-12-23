@@ -131,6 +131,29 @@ public class RecipeCheckTests
         Assert.Contains($"Set overlap to at least {TimeSpan.FromSeconds(lateBySeconds)}", warning);
     }
 
+    [Theory]
+    [InlineData(1, false, true)]
+    [InlineData(4, false, false)]
+    [InlineData(4, true, true)]
+    public async Task Slices_read_at_once_into_a_table_without_versions_are_a_warning(int parallel, bool versioned, bool quiet)
+    {
+        var options = new SyncLaneOptions().AddQueue("shops", queue => queue.Windowed<HttpRecipeHandler>("orders",
+            TimeSpan.FromDays(30), TimeSpan.FromDays(7), parallel: parallel));
+        var http = new HttpSourceOptions();
+        http.Recipe("orders", Orders).WriteToPostgres("orders", table =>
+        {
+            if (versioned)
+                table.VersionedBy("$.updated_at");
+        });
+        http.Validate();
+        var logs = new LogLines();
+
+        await new RecipeCheck([options], new RecipeRegistry(http.Bindings), logs.For<RecipeCheck>()).StartingAsync(CancellationToken.None);
+
+        var warnings = logs.Lines.Where(line => line.Text.Contains("VersionedBy", StringComparison.Ordinal)).ToList();
+        Assert.Equal(quiet ? 0 : 1, warnings.Count);
+    }
+
     [Fact]
     public async Task Windows_without_a_period_are_read_once_and_need_no_overlap()
     {

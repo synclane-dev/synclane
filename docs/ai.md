@@ -166,7 +166,7 @@ So put it in an environment variable of the server, and write `$NAME` in the cur
 curl -H "Authorization: Bearer $SHOP_TOKEN" "https://api.example-shop.com/v1/orders?updated_since=2026-10-01"
 ```
 
-`synclane_init` replaces `$SHOP_TOKEN` (or `${SHOP_TOKEN}`) with the variable's value when it sends the request, and the recipe it writes names a credential instead. `synclane_test` reads the credential from the variables named in its error (`SL6007`), such as `SYNCLANE_EXAMPLE_SHOP_TOKEN`; set those the same way. Whether `${SHOP_TOKEN}` in the settings is read from your shell depends on the assistant; where it is not, write the value there, and keep that file out of version control.
+`synclane_init` replaces `$SHOP_TOKEN` (or `${SHOP_TOKEN}`) with the variable's value when it sends the request, and the recipe it writes names a credential instead. `synclane_test` reads the credential from the variables named in its error (`SL6007`), such as `SYNCLANE_EXAMPLE_SHOP_TOKEN`; set those the same way, or let the assistant pass the names you already have: `variables: { "SYNCLANE_EXAMPLE_SHOP_TOKEN": "SHOP_TOKEN" }`, names only. Whether `${SHOP_TOKEN}` in the settings is read from your shell depends on the assistant; where it is not, write the value there, and keep that file out of version control.
 
 If you paste a curl with the token in it into the conversation, the assistant's provider has the token. Revoke it and make a new one.
 

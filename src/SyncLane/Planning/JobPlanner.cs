@@ -50,9 +50,9 @@ internal static class JobPlanner
         var today = Slots.Day(now);
         var coveredTo = seen.CoveredTo;
 
-        foreach (var window in Slots.Backfill(seen.InitialFrom ?? today, today - rule.Horizon, rule.Slice))
+        foreach (var (index, window) in Slots.Backfill(seen.InitialFrom ?? today, today - rule.Horizon, rule.Slice).Index())
         {
-            missing.Add(Planned(owner, type, JobMode.Initial, window, DedupKeys.InitialWindow(window.Start)));
+            missing.Add(Planned(owner, type, JobMode.Initial, window, DedupKeys.InitialWindow(window.Start)) with { Lane = rule.LaneOf(owner.LaneOrKey, index) });
             if (coveredTo is null || window.End > coveredTo)
                 coveredTo = window.End;
         }

@@ -122,6 +122,7 @@ public class RateHeadersTests
     [InlineData("""{ "limit": "X-Limit", "limitWindow": 0 }""", "headers.limitWindow must be the seconds the limit counts over")]
     [InlineData("""{ "limit": "X-Limit", "limitWindow": 86401 }""", "headers.limitWindow must be the seconds the limit counts over")]
     [InlineData("""{ "limit": "RateLimit-Policy", "limitFormat": "ietf", "limitWindow": 60 }""", "headers.limitWindow must be left out with limitFormat ietf")]
+    [InlineData("""{ "limit": "X-Calls", "limitFormat": "used/limit" }""", "headers.limitWindow must be the seconds the limit counts over")]
     [InlineData("""{ "remaining": "X-Left", "limitWindow": 60 }""", "headers.limitWindow needs headers.limit")]
     [InlineData("""{ "remaining": "X-Left", "limitFormat": "ietf" }""", "headers.limitFormat needs headers.limit")]
     [InlineData("""{ "remaining": "X Left" }""", "headers.remaining must be a header name")]
@@ -146,6 +147,22 @@ public class RateHeadersTests
         var reading = Headers(limit: "X-Limit", limitWindow: 60).ReadLimit(response);
 
         Assert.Equal(new RateLimitReading(expected, TimeSpan.FromMinutes(1)), reading);
+    }
+
+    [Theory]
+    [InlineData("1/40", 40.0)]
+    [InlineData("32 / 400", 400.0)]
+    [InlineData("40", null)]
+    [InlineData("/40", null)]
+    [InlineData("1/", null)]
+    [InlineData("1/0", null)]
+    public void A_limit_given_as_used_of_it_is_the_part_after_the_slash(string value, double? expected)
+    {
+        using var response = Response(("X-Calls", value));
+
+        var reading = Headers(limit: "X-Calls", limitFormat: RateLimitFormat.UsedOfLimit, limitWindow: 20).ReadLimit(response);
+
+        Assert.Equal(expected is { } limit ? new RateLimitReading(limit, TimeSpan.FromSeconds(20)) : null, reading);
     }
 
     [Theory]
