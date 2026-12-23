@@ -191,18 +191,22 @@ public class LiveChangeTests : PostgresTest
     }
 
     [PoolerFact]
-    public async Task Behind_a_pooler_in_transaction_mode_listening_stops_with_a_warning_instead_of_hearing_nothing()
+    public async Task Behind_a_pooler_in_transaction_mode_listening_stops_with_a_warning_and_sends_no_probe()
     {
+        // One notification behind such a pooler can end up in front of another client's answer, which then hangs. A probe
+        // would wait an hour here, so a warning within seconds means that none was sent.
         var log = new LogLines();
         await using var feed = new JobChangeFeed(ConnectionString!, Store.DataSource, Schema, _clock, log.For<JobChangeFeed>())
         {
-            ProbePatience = TimeSpan.FromSeconds(1)
+            ProbePatience = TimeSpan.FromHours(1)
         };
         var listening = feed.ListeningAsync(CancellationToken.None);
 
-        await log.WaitForAsync(LogLevel.Warning, "ListenConnectionString", Patience);
+        var warning = await log.WaitForAsync(LogLevel.Warning, "ListenConnectionString", Patience);
 
+        Assert.Contains("transaction mode", warning);
         Assert.False(listening.IsCompleted);
+        Assert.Equal(FeedState.Stopped, feed.State);
     }
 
     [PostgresFact]

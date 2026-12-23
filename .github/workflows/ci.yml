@@ -92,8 +92,8 @@ jobs:
         with:
           global-json-file: global.json
 
-      # A connection now and then gets no answer to its first query (14 December 2026, twice), which no run elsewhere has
-      # shown. Verbose, the log says whether that query reached PgBouncer and whether its answer left.
+      # Until D106 a connection now and then got no answer to its first query: a notification had landed in front of it.
+      # Verbose, the log names every message (read pkt='A' is a notification), should a connection ever hang again.
       - name: Start PgBouncer in transaction mode
         run: |
           sudo apt-get update -qq
