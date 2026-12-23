@@ -1,5 +1,46 @@
 namespace GuideExamples;
 
+// The short way
+public sealed class HelpdeskAccount : IOwnerSource
+{
+    public Task<IReadOnlyList<JobOwner>> GetOwnersAsync(string queue, CancellationToken cancellationToken) =>
+        Task.FromResult<IReadOnlyList<JobOwner>>([new JobOwner("helpdesk")]);
+}
+
+public sealed class HelpdeskCredentials(IConfiguration configuration) : ICredentialStore
+{
+    public ValueTask<Credential?> GetAsync(CredentialKey key, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(configuration["Helpdesk:Token"] is { Length: > 0 } token ? new Credential { Token = token } : null);
+
+    public ValueTask SaveRefreshTokenAsync(CredentialKey key, string refreshToken, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+
+public static class HelpdeskSync
+{
+    public static IServiceCollection AddHelpdeskSync(this IServiceCollection services, IConfiguration configuration)
+    {
+        services.AddSyncLane(configuration.GetSection("SyncLane"), lane =>
+        {
+            lane.ConnectionString = configuration.GetConnectionString("Default")!;
+            lane.AddBudget("helpdesk", limit: 2, per: TimeSpan.FromSeconds(1));
+            lane.AddQueue("support.helpdesk", queue => queue
+                .Owners<HelpdeskAccount>()
+                .Windowed<HttpRecipeHandler>("tickets", horizon: TimeSpan.FromDays(365), slice: TimeSpan.FromDays(30),
+                    every: TimeSpan.FromMinutes(15), overlap: TimeSpan.FromMinutes(15), verify: true));
+        });
+
+        services.AddSyncLaneHttp(http =>
+        {
+            http.Credentials<HelpdeskCredentials>();
+            http.Recipe("tickets", File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Sync/Recipes/tickets.jsonc")))
+                .WriteToPostgres("tickets", table => table.KeyedBy("$.id").VersionedBy("$.updated_at"));
+        });
+
+        return services;
+    }
+}
+
 // Step 3. The owner source
 public sealed class ConnectedShops(AppDb db) : IOwnerSource
 {

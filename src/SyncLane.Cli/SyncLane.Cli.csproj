@@ -26,9 +26,10 @@
     <PackageReference Include="ModelContextProtocol.Core" Version="2.3.1" />
   </ItemGroup>
 
-  <!-- What 'synclane mcp' gives an AI assistant to read: the recipe guide and the error catalog, as they are in docs. -->
+  <!-- What 'synclane mcp' gives an AI assistant to read: the guides and the error catalog, as they are in docs. -->
   <ItemGroup>
     <EmbeddedResource Include="..\..\docs\recipes.md" LogicalName="SyncLane.Cli.recipes.md" />
+    <EmbeddedResource Include="..\..\docs\integrating.md" LogicalName="SyncLane.Cli.integrating.md" />
     <EmbeddedResource Include="..\..\docs\errors.md" LogicalName="SyncLane.Cli.errors.md" />
   </ItemGroup>
 

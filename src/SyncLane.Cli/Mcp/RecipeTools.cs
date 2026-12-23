@@ -32,6 +32,8 @@ internal sealed partial class RecipeTools(CliHost host)
            would lose records to changes, outages and restarts, why, and what keeps them. Change what it names and run it
            again until it passes. It needs a PostgreSQL the person names in SYNCLANE_REHEARSAL_DB in this server's
            environment; if that is not set, tell the person, and never ask for the connection string here.
+        6. Add the recipe to the person's application: call synclane_integration_guide, which gives the rules, the code of
+           the usual case and a check at its end. Follow it rather than memory, and use only calls it shows.
         Credentials never go in a recipe or in this conversation. If the curl needs a token or key, ask the person to put
         it in an environment variable of this server and write $NAME in the curl instead; synclane_init reads it there.
         synclane_test names the variables a recipe's credential needs. An error code such as SL5106 is explained by
@@ -98,6 +100,15 @@ internal sealed partial class RecipeTools(CliHost host)
                 {
                     Name = "synclane_recipe_guide",
                     Description = "The guide to writing recipes: paging styles, windows, records, keys, authentication, rate limits, examples.",
+                    ReadOnly = true,
+                    OpenWorld = false
+                }),
+                McpServerTool.Create(tools.IntegrationGuidance, new()
+                {
+                    Name = "synclane_integration_guide",
+                    Description = "How to add SyncLane and a recipe to a .NET application: the packages, the owner source, credentials, the " +
+                                  "registration, the first run and how to check it. Call it without parts first, for the rules, the usual " +
+                                  "case in full and the names of the other parts: handlers, several processes, moving from an existing sync, upgrades.",
                     ReadOnly = true,
                     OpenWorld = false
                 }),
@@ -216,6 +227,11 @@ internal sealed partial class RecipeTools(CliHost host)
     public string Schema() => HttpRecipe.JsonSchema;
 
     public string Guide() => Documents.Read("recipes.md");
+
+    public string IntegrationGuidance(
+        [Description("The parts to read, by the names the first call lists, such as step-3-the-owner-source or step-4b. Leave it out on the first call.")]
+        string[]? parts = null) =>
+        IntegrationGuide.Read(parts);
 
     public string ExplainError(
         [Description("The code, such as SL5106.")]

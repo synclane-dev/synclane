@@ -58,7 +58,7 @@ It sends nothing to the real API and asks for no credential. It needs a PostgreS
 
 ## With an AI assistant
 
-`synclane mcp` serves `init`, `test`, `rehearse` and a recipe check to an AI assistant over the Model Context Protocol, with the recipe guide, the JSON Schema and the error catalog. Add it to the assistant's MCP settings:
+`synclane mcp` serves `init`, `test`, `rehearse` and a recipe check to an AI assistant over the Model Context Protocol, with the recipe guide, the JSON Schema, the error catalog and, part by part, the guide to adding the recipe to your application. Add it to the assistant's MCP settings:
 
 ```json
 { "mcpServers": { "synclane": { "command": "synclane", "args": ["mcp"] } } }

@@ -4,6 +4,11 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+
+- `synclane mcp` has `synclane_integration_guide`: how to add a recipe to a .NET application, for the assistant that has just written one. Until now its tools ended with the recipe, and the code that registers it came from the assistant's memory. The first call returns the assistant's rules, the usual case in full and the names of the other parts; a call with `parts` returns those. It writes nothing and reads nothing of the project: the assistant writes the code, by the project's own rules. See [The tools](docs/ai.md#the-tools).
+- [The short way](docs/integrating.md#the-short-way-one-recipe-in-a-project-that-syncs-nothing-yet) in the integration guide: one API's records in a table of a project that syncs nothing yet, in eight steps, with the owner source, the credential store and the registration in full.
+
 ## [0.15.0] - 2026-12-23
 
 This release is about records that go missing without anything failing. `synclane rehearse` puts a recipe through a year's worth of faults before it goes live, `synclane test` asks the API what the recipe has wrong, a second look finds what the first reading missed, in new data and in history, and a table can mark the records an API's list no longer has. Data also flows again sooner after an outage. The defaults of `RetryBaseDelay`, `RetryMaxDelay`, `MaxAttempts` and `LeaseDuration` changed: see Changed. Upgrading applies migrations 23 to 28 at start-up; with `CreateSchema` off, add the script again in a new migration of your own, and on a large table read about migration 24 first.

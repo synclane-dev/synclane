@@ -32,7 +32,7 @@ public sealed class McpTests : IDisposable
         var tools = await session.Client.ListToolsAsync();
 
         Assert.Equal(
-            ["synclane_check", "synclane_explain_error", "synclane_init", "synclane_recipe_guide", "synclane_recipe_schema", "synclane_rehearse", "synclane_test"],
+            ["synclane_check", "synclane_explain_error", "synclane_init", "synclane_integration_guide", "synclane_recipe_guide", "synclane_recipe_schema", "synclane_rehearse", "synclane_test"],
             tools.Select(tool => tool.Name).Order(StringComparer.Ordinal));
         Assert.All(tools, tool => Assert.False(string.IsNullOrWhiteSpace(tool.Description)));
         Assert.Equal(
@@ -50,7 +50,7 @@ public sealed class McpTests : IDisposable
         var tools = await session.Client.ListToolsAsync();
         var added = tools.Where(tool => tool.Name is "synclane_status" or "synclane_owner" or "synclane_jobs" or "synclane_activity").ToList();
 
-        Assert.Equal(11, tools.Count);
+        Assert.Equal(12, tools.Count);
         Assert.Equal(4, added.Count);
         Assert.All(added, tool => Assert.True(tool.ProtocolTool.Annotations is { ReadOnlyHint: true, OpenWorldHint: true }));
         Assert.Contains("These tools change nothing", session.Client.ServerInstructions);
@@ -174,6 +174,53 @@ public sealed class McpTests : IDisposable
         Assert.Contains("not a code this version knows", tools.ExplainError("SL9999"));
         Assert.Contains("not a SyncLane error code", tools.ExplainError("drop table"));
         Assert.Contains("\"$schema\"", tools.Schema());
+    }
+
+    [Fact]
+    public async Task The_integration_guide_starts_with_the_rules_the_usual_case_and_the_names_of_the_other_parts()
+    {
+        await using var session = await Session.StartAsync(Host());
+
+        var first = await CallAsync(session, "synclane_integration_guide", []);
+        var parts = await CallAsync(session, "synclane_integration_guide", new() { ["parts"] = new[] { "step 4b", "#d1-handler-or-recipe" } });
+
+        Assert.StartsWith("## For an AI assistant reading this page", first);
+        Assert.Contains("AddHelpdeskSync(this IServiceCollection services", first);
+        Assert.Contains("- step-3-the-owner-source", first);
+        Assert.DoesNotContain("### Step 3", first);
+        Assert.InRange(first.Length, 1, 20_000);
+        Assert.StartsWith("### Step 4b. A recipe", parts);
+        Assert.Contains("### D1. Handler or recipe", parts);
+        Assert.DoesNotContain("### Step 5", parts);
+    }
+
+    [Theory]
+    [InlineData("step-1", "### Step 1. Add the packages")]
+    [InlineData("Step 12", "### Step 12. Deploy")]
+    [InlineData("step", "There is no part 'step'")]
+    [InlineData("", "There is no part ''")]
+    [InlineData("webhooks", "There is no part 'webhooks'")]
+    public void A_part_of_the_integration_guide_is_found_by_the_start_of_its_name_when_only_one_has_it(string name, string start)
+    {
+        var text = new RecipeTools(Host()).IntegrationGuidance([name]);
+
+        Assert.StartsWith(start, text);
+        Assert.Equal(start.StartsWith("There", StringComparison.Ordinal), text.Contains("- step-3-the-owner-source"));
+    }
+
+    /// <summary>The parts hold the whole page, and a link on it is a name the tool knows.</summary>
+    [Fact]
+    public void The_parts_of_the_integration_guide_are_the_page_in_docs()
+    {
+        var page = File.ReadAllText(Path.Combine(Repository(), "docs", "integrating.md")).ReplaceLineEndings("\n");
+        var links = System.Text.RegularExpressions.Regex.Matches(page, @"\]\(#([^)]+)\)").Select(link => link.Groups[1].Value).Distinct();
+        var names = IntegrationGuide.Parts.Select(part => part.Name).ToList();
+
+        Assert.Equal(page[page.IndexOf("\n## ", StringComparison.Ordinal)..].Where(character => !char.IsWhiteSpace(character)),
+            string.Concat(IntegrationGuide.Parts.Select(part => part.Text)).Where(character => !char.IsWhiteSpace(character)));
+        Assert.Equal(names.Count, names.Distinct().Count());
+        Assert.All(links, link => Assert.Contains(link, names));
+        Assert.All(IntegrationGuide.Parts, part => Assert.InRange(part.Text.Length, 1, 20_000));
     }
 
     [Fact]
