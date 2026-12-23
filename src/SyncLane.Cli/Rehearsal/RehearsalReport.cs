@@ -55,7 +55,9 @@ internal sealed class RehearsalReport(HttpRecipe recipe, RehearsalSettings setti
         output.WriteLine();
         if (causes == Trouble.None)
         {
-            output.WriteLine("Why      Not found: no kind of trouble loses a record alone.");
+            output.WriteLine(Diagnosis.RecipeIsToMend(recipe, causes)
+                ? "Why      No kind of trouble lost a record alone this time. The recipe can lose them all the same, by the way it reads history."
+                : "Why      Not found: no kind of trouble loses a record alone.");
             return;
         }
 
@@ -75,7 +77,7 @@ internal sealed class RehearsalReport(HttpRecipe recipe, RehearsalSettings setti
             output.WriteLine(remedy is null
                 ? "Fix      None is known: these are the settings SyncLane recommends for this recipe."
                 : $"Fix      None is known. {Changed(remedy)} was tried and is not enough: {Outcome(tried[^1])}.");
-            if (causes.HasFlag(Trouble.MovedPages) && Diagnosis.ReadsHistoryForward(recipe))
+            if (Diagnosis.RecipeIsToMend(recipe, causes))
             {
                 output.WriteLine("         No setting can: each slice of history is read once, by page number, from the first page to the last, and what moves meanwhile is skipped.");
                 output.WriteLine(recipe.Pagination!.Order == PageOrder.Forward

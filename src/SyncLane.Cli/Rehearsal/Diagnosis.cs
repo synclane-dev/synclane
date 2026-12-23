@@ -73,4 +73,12 @@ internal static class Diagnosis
     public static bool ReadsHistoryForward(HttpRecipe recipe) =>
         recipe.Pagination is { Type: PaginationType.Page or PaginationType.Offset } paging
         && RecipeWindow.Of(recipe) is { Exists: true, HasEnd: var hasEnd } && (!hasEnd || paging.Order == PageOrder.Forward);
+
+    /// <summary>
+    /// Whether the recipe is what has to change. Its text says so, and a world may not: all that such a recipe loses can be
+    /// in one slice, and a job that fails once on the way reads its slice again from the first page and finds it. So when
+    /// no kind of trouble loses a record alone, the recipe is still the first thing to mend, not SyncLane.
+    /// </summary>
+    public static bool RecipeIsToMend(HttpRecipe recipe, Trouble causes) =>
+        (causes == Trouble.None || causes.HasFlag(Trouble.MovedPages)) && ReadsHistoryForward(recipe);
 }
