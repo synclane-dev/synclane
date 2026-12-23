@@ -49,7 +49,8 @@ public sealed class CommandTests : IDisposable
         Assert.Contains("Key:     $.id, unique across 4 records.", output);
         Assert.Contains("Paging:  page 2 brought new records; more pages follow.", output);
         Assert.Contains("Budget:  'example-shop' was not used", output);
-        Assert.Contains("The recipe works.", output);
+        Assert.Contains("The recipe reads the API. Before you use it:", output);
+        Assert.Contains("  - The recipe sends no end", output);
         Assert.All(api.Seen.Skip(1), request => Assert.Equal($"Bearer {EnvironmentToken}", request.Authorization));
         Assert.Equal(["1", "2"], api.Seen.Skip(1).Select(request => request.Page));
         NothingSecretIn(output + _error);
@@ -79,6 +80,15 @@ public sealed class CommandTests : IDisposable
         Assert.Equal(0, exit);
         Assert.Contains("Wrote orders.jsonc.", _out.ToString());
         NothingSecretIn(_out.ToString() + _error);
+    }
+
+    [Fact]
+    public async Task A_curl_in_quotes_works_like_a_pasted_one()
+    {
+        var exit = await Run(new ShopApi(), null, "init", $"curl -H 'Accept: application/json' '{Curl}'");
+
+        Assert.Equal((0, ""), (exit, _error.ToString()));
+        Assert.Contains("Wrote orders.jsonc.", _out.ToString());
     }
 
     [Fact]

@@ -44,7 +44,7 @@ public class ProbeTests
               "https://api.github.com/repos/dotnet/runtime/issues?state=all&since=2026-10-01T00:00:00Z&per_page=100"
             """,
             """[{ "id": 1, "number": 7, "updated_at": "2026-10-30T09:00:00Z" }]""",
-            ("Link", "<https://api.github.com/repositories/1/issues?since=2026-10-01T00%3A00%3A00Z&page=2>; rel=\"next\""),
+            ("Link", "<https://api.github.com/repositories/1/issues?since=2026-10-01T00%3A00%3A00Z&after=Y3Vyc29y&page=2>; rel=\"next\""),
             ("x-ratelimit-limit", "60"), ("x-ratelimit-remaining", "59"), ("x-ratelimit-reset", "1793361600"));
 
         var hand = LiveCheck("issues");
@@ -54,6 +54,20 @@ public class ProbeTests
         Assert.Equal(("x-ratelimit-remaining", "x-ratelimit-reset", RateResetFormat.Unix), (probed.Recipe.Rate!.Headers!.Remaining, probed.Recipe.Rate.Headers.Reset, probed.Recipe.Rate.Headers.ResetFormat));
         Assert.Contains(probed.Notes, note => note.Contains("VersionedBy(\"$.updated_at\")", StringComparison.Ordinal));
         Assert.Contains(probed.Notes, note => note.Contains("x-ratelimit-limit: 60", StringComparison.Ordinal));
+    }
+
+    /// <summary>Asked for by number, history can be read from its last page to its first; the address alone only leads forward.</summary>
+    [Theory]
+    [InlineData("""[{ "id": 1 }, { "id": 2 }]""", "<https://api.example-shop.com/v1/orders?updated_after=2026-10-01&per_page=500&page=2>; rel=\"next\"")]
+    [InlineData("""{ "next": "https://api.example-shop.com/v1/orders?per_page=500&page=2", "results": [{ "id": 1 }, { "id": 2 }] }""", null)]
+    public void An_address_that_holds_a_page_number_gives_paging_by_number_with_the_size_the_API_gave(string answer, string? link)
+    {
+        var curl = "curl 'https://api.example-shop.com/v1/orders?updated_after=2026-10-01T00:00:00Z&per_page=500&page=1'";
+
+        var probed = link is null ? Probe(curl, answer) : Probe(curl, answer, ("Link", link));
+
+        Assert.Equal(new HttpRecipePagination { Type = PaginationType.Page, Param = "page", Size = 2, SizeParam = "per_page" }, probed.Recipe.Pagination);
+        Assert.Equal(["updated_after"], probed.Recipe.Request.Query.Keys);
     }
 
     [Fact]
