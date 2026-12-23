@@ -305,12 +305,16 @@ public sealed class RehearsalTests : IDisposable
         Assert.Equal(before, await DatabasesAsync());
     }
 
+    /// <summary>
+    /// A list read whole has a page moved once a run at most, which came to between 40 and 76 in 47 worlds, and one read by
+    /// time to more than 360. The least that is asked for stays well below that: the engine's timing decides the rest.
+    /// </summary>
     [PostgresTheory]
-    [InlineData("Link header", true)]
-    [InlineData("last record", true)]
-    [InlineData("change time", true)]
-    [InlineData("page", false)]
-    public async Task Right_settings_lose_nothing_with_a_window_that_has_no_end_or_none_at_all(string paging, bool hasStart)
+    [InlineData("Link header", true, 100)]
+    [InlineData("last record", true, 100)]
+    [InlineData("change time", true, 100)]
+    [InlineData("page", false, 20)]
+    public async Task Right_settings_lose_nothing_with_a_window_that_has_no_end_or_none_at_all(string paging, bool hasStart, int movedPages)
     {
         var json = hasStart ? Without(Json(Paging(paging), lateBy: 60), "until") : Without(Json(Paging(paging)), "since", "until");
         var settings = hasStart ? Settings() : Settings() with { Overlap = TimeSpan.Zero, HasWindow = false };
@@ -318,7 +322,8 @@ public sealed class RehearsalTests : IDisposable
         var end = await LiveJsonAsync(json, settings);
 
         Assert.True(end.IsClean, $"{end}");
-        Assert.True(end.Hazards is { MovedPages: > 40, StalePages: 6, Kills: 24, DatabaseOutages: 4, Deploys: 12 }, $"{end}");
+        Assert.True(end.Hazards.MovedPages > movedPages, $"{end}");
+        Assert.True(end.Hazards is { StalePages: 6, Kills: 24, DatabaseOutages: 4, Deploys: 12 }, $"{end}");
     }
 
     [PostgresFact]
