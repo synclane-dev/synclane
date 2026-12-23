@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-23
+
+This release is about records that go missing without anything failing. `synclane rehearse` puts a recipe through a year's worth of faults before it goes live, `synclane test` asks the API what the recipe has wrong, a second look finds what the first reading missed, and a table can mark the records an API's list no longer has. Data also flows again sooner after an outage. The defaults of `RetryBaseDelay`, `RetryMaxDelay`, `MaxAttempts` and `LeaseDuration` changed: see Changed. Upgrading applies migrations 23 to 27 at start-up; with `CreateSchema` off, add the script again in a new migration of your own, and on a large table read about migration 24 first.
+
 ### Added
 
 - `Windowed(..., verify: true)` reads each finished day once more, a day later, and stores what the first reading missed: records an API left out of its answer for a while, or changes that showed up later than `overlap` covers. Until now such a window counted as read, the records were missing for good and nothing failed. A warning in the log says how many were missing or outdated. It costs about one request per page of records changed, at least one per owner and day, runs behind all other work, and is off by default. In a rehearsed week in which the API answered with empty lists for 3 and later for 40 hours, 9,308 of 49,319 records were missing and 1,962 out of date without it, and none with it. Not for ordered queues, and a recipe needs `WriteToPostgres` (`SL5026`). See [A second look at finished days](docs/planning.md#a-second-look-at-finished-days) and D107. Upgrading applies migration 25, which adds the table `looks`; with `CreateSchema` off, add [the script](docs/schema.sql) again in a new migration of your own.

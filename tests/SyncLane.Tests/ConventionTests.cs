@@ -69,6 +69,17 @@ public partial class ConventionTests
     }
 
     [Fact]
+    public void The_documentation_names_this_version()
+    {
+        var version = System.Xml.Linq.XDocument.Load(Path.Combine(Root, "Directory.Build.props"))
+            .Descendants("Version").Single().Value;
+        var minor = string.Join('.', version.Split('.', '-').Take(2));
+
+        Assert.Contains($"\nVersion {minor}. ", File.ReadAllText(Path.Combine(Root, "README.md")).ReplaceLineEndings("\n"));
+        Assert.Contains($"\"SyncLane.Cli@{version}\"", File.ReadAllText(Path.Combine(Root, "docs", "ai.md")));
+    }
+
+    [Fact]
     public void Error_codes_are_unique_and_follow_the_numbering()
     {
         var values = Codes.Select(code => (string)code.GetRawConstantValue()!).ToList();
