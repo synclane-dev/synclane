@@ -32,6 +32,7 @@ internal static class Migrations
         new(23, "coverage before", CoverageBefore),
         new(24, "fair lease order", FairLeaseOrder),
         new(25, "second looks", SecondLooks),
+        new(26, "what looks found", LooksFound),
     ];
 
     public static int Latest => All[^1].Version;
@@ -599,5 +600,18 @@ internal static class Migrations
             outdated  bigint,
             PRIMARY KEY (queue, owner, type)
         );
+        """;
+
+    /// <summary>
+    /// What finished looks found, next to the other counts of each queue and type, in the first hour of the last day they
+    /// looked at: <c>looks</c> keeps only the latest look, and only several days beside each other tell a list that is
+    /// always late from an API that had one bad day. Empty when no handler could tell. Older instances do not write them.
+    /// </summary>
+    private static string LooksFound(string schema) =>
+        $"""
+        ALTER TABLE {schema}.{JobSql.StatsTableName}
+            ADD COLUMN IF NOT EXISTS looks    integer NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS missing  bigint,
+            ADD COLUMN IF NOT EXISTS outdated bigint;
         """;
 }

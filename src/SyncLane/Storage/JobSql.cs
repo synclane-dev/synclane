@@ -466,8 +466,10 @@ internal sealed class JobSql
             "SELECT count(*)::int FROM done");
 
         // A second look read again what coverage already counts, so it moves only its own row: how far it looked, and, if
-        // it saw a record, from where the next one goes on. Its last job knows whether the owner's looks are small. No row
-        // comes back when the lease was lost, or when the owner's looks were forgotten meanwhile.
+        // it saw a record, from where the next one goes on. Its last job knows whether the owner's looks are small, and
+        // counts what the whole look found, once, on the last day it looked at: that hour is over, so it is never the row
+        // the job itself is counted in. No row comes back when the lease was lost, or when the owner's looks were
+        // forgotten meanwhile.
         CompleteLook = CompleteStatement(
             $"""
             noted AS (
@@ -477,7 +479,17 @@ internal sealed class JobSql
                     small = CASE WHEN d.window_end = v.day AND v.records > 0 THEN v.records <= @few ELSE v.small END
                 FROM done AS d
                 WHERE v.queue = d.queue AND v.owner = d.owner AND v.type = d.type
-                RETURNING v.records, v.missing, v.outdated
+                RETURNING v.day, v.records, v.missing, v.outdated
+            ),
+            found AS (
+                INSERT INTO {stats} AS s (queue, type, hour, looks, missing, outdated)
+                SELECT d.queue, d.type, n.day - interval '24 hours', 1, n.missing, n.outdated
+                FROM done AS d
+                JOIN noted AS n ON n.day = d.window_end
+                ON CONFLICT (queue, type, hour) DO UPDATE
+                SET looks = s.looks + 1,
+                    missing = coalesce(s.missing + excluded.missing, s.missing, excluded.missing),
+                    outdated = coalesce(s.outdated + excluded.outdated, s.outdated, excluded.outdated)
             )
             """,
             "SELECT (SELECT count(*)::int FROM done), (SELECT records FROM noted), (SELECT missing FROM noted), (SELECT outdated FROM noted)");

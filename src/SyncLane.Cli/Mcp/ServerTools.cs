@@ -482,7 +482,12 @@ internal sealed partial class ServerTools(ServerConnection server, TimeProvider 
 
     private void Problems(Report report, IReadOnlyList<ProblemAnswer> problems)
     {
-        foreach (var problem in problems)
+        foreach (var problem in problems.Where(problem => problem.Code == SyncErrorCodes.RecordsKeepMissing))
+            report.Finding($"Second looks keep finding records of {string.Join(", ", problem.Types.Select(type => Clean(type)))} on {Clean(problem.Queue)} that the " +
+                $"first reading had missed, last for {problem.LastSeen.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}. They are stored now, " +
+                $"but up to two days late: {problem.Code} below says which setting to change.");
+
+        foreach (var problem in problems.Where(problem => problem.Code != SyncErrorCodes.RecordsKeepMissing))
             report.Line("Failures by code", $"{Clean(problem.Queue)}, {Code(problem.Code)}: {Some(problem.Jobs, "job")} of {Some(problem.Owners, "owner")}, " +
                 $"{problem.Abandoned} of them given up, last {At(problem.LastSeen)}.{Says(problem.Example)}");
 
@@ -581,7 +586,8 @@ internal sealed partial class ServerTools(ServerConnection server, TimeProvider 
 
             report.Line(heading, $"{Clean(row.Type)} on {Clean(row.Queue)}: data reaches {(row.DataUntil is { } until ? At(until) : "nothing yet, no job has completed")}; " +
                 $"last completed {(row.LastCompletedAt is { } completed ? At(completed) : "never")}; {Open(row, next)}" +
-                (row.HistoryTotal > 0 ? $"; history {row.HistoryCompleted} of {row.HistoryTotal} slices loaded." : ".") + Says(row.Error));
+                (row.HistoryTotal > 0 ? $"; history {row.HistoryCompleted} of {row.HistoryTotal} slices loaded" : "") +
+                (row.LastLook is { } look ? $"; {Look(look)}." : ".") + Says(row.Error));
 
             if (row.Code is not null)
                 codes.Add(row.Code);
@@ -672,6 +678,13 @@ internal sealed partial class ServerTools(ServerConnection server, TimeProvider 
             unread.Add($"{part} ({result.Error!.Code})");
         return result.Value;
     }
+
+    /// <summary>An unfinished or empty look is said to be one: neither shows that nothing is missing.</summary>
+    private string Look(LookAnswer look) =>
+        $"{(look.Finished ? "read a second time" : "being read a second time, so far")} up to {At(look.LookedTo)}, " +
+        (look.Records == 0
+            ? "which returned no records and so confirms nothing"
+            : $"{Some(look.Records, "record")}, " + (look.Missing is { } missing ? $"{missing} of them missing before and {look.Outdated ?? 0} outdated" : "not known how many were missing"));
 
     private static string Open(FreshnessAnswer row, string next) => row.Status switch
     {

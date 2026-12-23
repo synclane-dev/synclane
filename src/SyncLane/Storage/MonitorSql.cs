@@ -18,6 +18,7 @@ internal sealed class MonitorSql
         var pauses = $"{schema}.{JobSql.PausesTableName}";
         var actions = $"{schema}.{JobSql.ActionsTableName}";
         var owners = $"{schema}.{JobSql.OwnersTableName}";
+        var looks = $"{schema}.{JobSql.LooksTableName}";
         Channel = ChangeChannel.For(schema);
         Schema = schema;
 
@@ -142,7 +143,8 @@ internal sealed class MonitorSql
                    coalesce(h.total, 0), coalesce(h.completed, 0),
                    c.sort_key,
                    {JobSql.PausedOver(schema, "c")},
-                   w.name, w.listed_at
+                   w.name, w.listed_at,
+                   v.looked_at, v.looked_to, v.looked_to >= v.day, v.records, v.missing, v.outdated
             FROM (
                 SELECT queue, owner, type, completed_to, completed_at, coalesce(completed_to, completed_at, @never) AS sort_key
                 FROM {coverage} AS s
@@ -167,6 +169,7 @@ internal sealed class MonitorSql
                 WHERE j.queue = c.queue AND j.owner = c.owner AND j.type = c.type AND j.mode = 'initial'
             ) AS h ON true
             LEFT JOIN {owners} AS w ON w.queue = c.queue AND w.owner = c.owner
+            LEFT JOIN {looks} AS v ON v.queue = c.queue AND v.owner = c.owner AND v.type = c.type
             WHERE @after_key::timestamptz IS NULL
                OR (c.sort_key, c.queue, c.owner, c.type) > (@after_key, @after_queue, @after_owner, @after_type)
             ORDER BY c.sort_key, c.queue, c.owner, c.type
@@ -239,6 +242,7 @@ internal sealed class MonitorSql
                    s.group_key,
                    {JobSql.PausedOver(schema, "r")},
                    w.name, w.listed_at,
+                   v.looked_at, v.looked_to, v.looked_to >= v.day, v.records, v.missing, v.outdated,
                    s.group_name,
                    (SELECT count(*) FROM p) > @limit
             FROM shown AS s
@@ -257,6 +261,7 @@ internal sealed class MonitorSql
                 WHERE j.queue = r.queue AND j.owner = r.owner AND j.type = r.type AND j.mode = 'initial'
             ) AS h ON true
             LEFT JOIN {owners} AS w ON w.queue = r.queue AND w.owner = r.owner
+            LEFT JOIN {looks} AS v ON v.queue = r.queue AND v.owner = r.owner AND v.type = r.type
             ORDER BY s.group_key, s.owner, r.sort_key, r.queue, r.type
             """);
 
@@ -336,22 +341,39 @@ internal sealed class MonitorSql
                         AND {jobFilters})
             """;
 
+        // Beside the jobs that fail, the types whose looks found missing records on several days: nothing of theirs
+        // failed. Every look is counted in one row per day (JobSql.CompleteLook), so the rows are the days.
         Problems =
             $"""
             SELECT queue, code,
-                   count(*)::int,
+                   count(*)::int AS jobs,
                    (count(*) FILTER (WHERE status = 'abandoned'))::int,
                    count(DISTINCT owner)::int,
                    min(updated_at), max(updated_at),
-                   (array_agg(error ORDER BY updated_at DESC))[1]
+                   (array_agg(error ORDER BY updated_at DESC))[1],
+                   array_agg(DISTINCT type)
             FROM (
-                SELECT queue, owner, status, error, updated_at, coalesce({CodeOf("error")}, 'unknown') AS code
+                SELECT queue, owner, type, status, error, updated_at, coalesce({CodeOf("error")}, 'unknown') AS code
                 FROM {jobs}
                 WHERE status <> 'completed' AND status IN ('failed', 'deferred', 'abandoned')
                   AND (@queue::text IS NULL OR queue = @queue)
             ) AS p
             GROUP BY queue, code
-            ORDER BY count(*) DESC, queue, code
+            UNION ALL
+            SELECT m.queue, @missing_code, 0, 0,
+                   (SELECT count(DISTINCT v.owner)::int FROM {looks} AS v
+                    WHERE v.queue = m.queue AND v.type = ANY(array_agg(m.type)) AND v.missing > 0),
+                   min(m.first_day), max(m.last_day), NULL, array_agg(m.type ORDER BY m.type)
+            FROM (
+                SELECT queue, type, min(hour) AS first_day, max(hour) AS last_day
+                FROM {stats}
+                WHERE hour >= @since AND missing > 0
+                  AND (@queue::text IS NULL OR queue = @queue)
+                GROUP BY queue, type
+                HAVING count(*) >= @days
+            ) AS m
+            GROUP BY m.queue
+            ORDER BY jobs DESC, queue, code
             """;
 
         // Every change below is conditional on the row's own status at the moment of the write, so a job a worker takes in
@@ -670,7 +692,8 @@ internal sealed class MonitorSql
             $"""
             SELECT date_trunc(@unit, hour, 'UTC'), CASE WHEN @by_type THEN queue END, CASE WHEN @by_type THEN type END,
                    sum(completed)::bigint, sum(records)::bigint, sum(failures)::bigint, sum(abandoned)::bigint,
-                   sum(pages)::bigint, sum(page_ms)::bigint
+                   sum(pages)::bigint, sum(page_ms)::bigint,
+                   sum(looks)::bigint, sum(missing)::bigint, sum(outdated)::bigint
             FROM {stats}
             WHERE hour >= @from AND hour < @to
               AND (@queue::text IS NULL OR queue = @queue)

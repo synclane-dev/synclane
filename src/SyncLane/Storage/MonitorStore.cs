@@ -1,5 +1,6 @@
 using Npgsql;
 using NpgsqlTypes;
+using SyncLane.Planning;
 
 namespace SyncLane.Storage;
 
@@ -112,12 +113,12 @@ internal sealed class MonitorStore(NpgsqlDataSource dataSource, MonitorSql sql)
             if (rows is null || groups[^1].Owner != row.Owner)
             {
                 rows = [];
-                groups.Add(new OwnerFreshnessGroup { Owner = row.Owner, OwnerName = Text(reader, 15), Rows = rows });
+                groups.Add(new OwnerFreshnessGroup { Owner = row.Owner, OwnerName = Text(reader, 21), Rows = rows });
             }
 
             rows.Add(row);
             lastKey = reader.GetFieldValue<DateTimeOffset>(11);
-            more = reader.GetBoolean(16);
+            more = reader.GetBoolean(22);
         }
 
         long? total = null;
@@ -156,7 +157,18 @@ internal sealed class MonitorStore(NpgsqlDataSource dataSource, MonitorSql sql)
             HistoryTotal = reader.GetInt32(9),
             HistoryCompleted = reader.GetInt32(10),
             Paused = reader.GetBoolean(12),
-            ListedAt = Moment(reader, 14)
+            ListedAt = Moment(reader, 14),
+            LastLook = Moment(reader, 15) is { } lookedAt
+                ? new LookResult
+                {
+                    LookedAt = lookedAt,
+                    LookedTo = reader.GetFieldValue<DateTimeOffset>(16),
+                    Finished = reader.GetBoolean(17),
+                    Records = reader.GetInt64(18),
+                    Missing = Count(reader, 19),
+                    Outdated = Count(reader, 20)
+                }
+                : null
         };
     }
 
@@ -219,26 +231,34 @@ internal sealed class MonitorStore(NpgsqlDataSource dataSource, MonitorSql sql)
         }
     }
 
-    public async Task<List<ProblemGroup>> ProblemsAsync(string? queue, CancellationToken cancellationToken)
+    public async Task<List<ProblemGroup>> ProblemsAsync(string? queue, DateTimeOffset now, CancellationToken cancellationToken)
     {
         await using var command = dataSource.CreateCommand(sql.Problems);
         command.Parameters.Add(Text("queue", queue));
+        command.Parameters.AddWithValue("missing_code", SyncErrorCodes.RecordsKeepMissing);
+        command.Parameters.AddWithValue("days", SecondLook.RepeatDays);
+        command.Parameters.AddWithValue("since", Slots.Day(now).AddDays(-SecondLook.RepeatOver));
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var groups = new List<ProblemGroup>();
         // Sequential: reading rows of one data reader.
         while (await reader.ReadAsync(cancellationToken))
         {
+            var code = reader.GetString(1);
+            var types = reader.GetFieldValue<string[]>(8);
             groups.Add(new ProblemGroup
             {
                 Queue = reader.GetString(0),
-                Code = reader.GetString(1),
+                Code = code,
+                Types = types,
                 Jobs = reader.GetInt32(2),
                 Abandoned = reader.GetInt32(3),
                 Owners = reader.GetInt32(4),
                 FirstSeen = reader.GetFieldValue<DateTimeOffset>(5),
                 LastSeen = reader.GetFieldValue<DateTimeOffset>(6),
-                Example = Text(reader, 7)
+                Example = code == SyncErrorCodes.RecordsKeepMissing
+                    ? SyncLaneErrors.RecordsKeepMissing(types, SecondLook.RepeatDays, SecondLook.RepeatOver).Message
+                    : Text(reader, 7)
             });
         }
 
@@ -270,7 +290,10 @@ internal sealed class MonitorStore(NpgsqlDataSource dataSource, MonitorSql sql)
                 Failures = reader.GetInt64(5),
                 Abandoned = reader.GetInt64(6),
                 Pages = reader.GetInt64(7),
-                PageTime = TimeSpan.FromMilliseconds(reader.GetInt64(8))
+                PageTime = TimeSpan.FromMilliseconds(reader.GetInt64(8)),
+                Looks = reader.GetInt64(9),
+                Missing = Count(reader, 10),
+                Outdated = Count(reader, 11)
             });
         }
 
@@ -681,6 +704,9 @@ internal sealed class MonitorStore(NpgsqlDataSource dataSource, MonitorSql sql)
 
     private static string? Text(NpgsqlDataReader reader, int ordinal) =>
         reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
+
+    private static long? Count(NpgsqlDataReader reader, int ordinal) =>
+        reader.IsDBNull(ordinal) ? null : reader.GetInt64(ordinal);
 
     private static DateTimeOffset? Moment(NpgsqlDataReader reader, int ordinal) =>
         reader.IsDBNull(ordinal) ? null : reader.GetFieldValue<DateTimeOffset>(ordinal);

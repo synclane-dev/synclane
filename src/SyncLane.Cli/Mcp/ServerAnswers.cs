@@ -66,6 +66,9 @@ internal sealed record ProblemAnswer
 
     public required string Code { get; init; }
 
+    /// <summary>Empty from an application whose SyncLane does not say yet.</summary>
+    public IReadOnlyList<string> Types { get; init; } = [];
+
     public int Jobs { get; init; }
 
     public int Abandoned { get; init; }
@@ -176,6 +179,23 @@ internal sealed record FreshnessAnswer
     public bool Paused { get; init; }
 
     public DateTimeOffset? ListedAt { get; init; }
+
+    public LookAnswer? LastLook { get; init; }
+}
+
+internal sealed record LookAnswer
+{
+    public DateTimeOffset LookedAt { get; init; }
+
+    public DateTimeOffset LookedTo { get; init; }
+
+    public bool Finished { get; init; }
+
+    public long Records { get; init; }
+
+    public long? Missing { get; init; }
+
+    public long? Outdated { get; init; }
 }
 
 internal sealed record BudgetAnswer

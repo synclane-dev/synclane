@@ -72,4 +72,23 @@ public sealed record VolumeBucket
     /// It holds everything a handler does: waiting for the API and its rate budget, and saving the records.
     /// </summary>
     public TimeSpan PageTime { get; init; }
+
+    /// <summary>
+    /// Second looks (<c>verify</c>) finished at the days of this bucket, one per owner and type. A look counts on the last
+    /// day it looked at, in that day's first hour, and not on the day it ran, so <see cref="Missing"/> says what was missing
+    /// from a day. A look that was given up is not counted.
+    /// </summary>
+    public long Looks { get; init; }
+
+    /// <summary>
+    /// Records those looks stored because the first reading had missed them. <c>null</c> when no look finished, or no
+    /// handler could tell.
+    /// </summary>
+    public long? Missing { get; init; }
+
+    /// <summary>
+    /// Records those looks found in an older version than the API's, <c>null</c> as for <see cref="Missing"/>. Usual for a
+    /// list filtered by creation date, whose records go on changing after their day.
+    /// </summary>
+    public long? Outdated { get; init; }
 }

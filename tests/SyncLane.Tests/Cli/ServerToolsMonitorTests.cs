@@ -97,6 +97,21 @@ public sealed class ServerToolsMonitorTests : PostgresTest
     }
 
     [PostgresFact]
+    public async Task What_second_looks_found_reaches_the_tools_from_a_real_monitor()
+    {
+        await using var app = await StartAsync();
+        await ExecuteAsync($"INSERT INTO {Schema}.coverage (queue, owner, type) VALUES ('{Queue}', '42', 'orders')");
+        await ExecuteAsync($"INSERT INTO {Schema}.looks (queue, owner, type, seen_to, looked_to, day, looked_at, records, missing, outdated) " +
+            $"VALUES ('{Queue}', '42', 'orders', now(), now(), now(), now(), 90, 4, 2)");
+        await ExecuteAsync($"INSERT INTO {Schema}.job_stats (queue, type, hour, looks, missing, outdated) " +
+            $"SELECT '{Queue}', 'orders', date_trunc('day', now(), 'UTC') - back * interval '24 hours', 1, 4, 2 FROM generate_series(1, 3) AS back");
+        var tools = Tools(app, Token);
+
+        Assert.Contains($"Second looks keep finding records of orders on {Queue}", await tools.StatusAsync());
+        Assert.Contains("90 records, 4 of them missing before and 2 outdated.", await tools.OwnerAsync("42"));
+    }
+
+    [PostgresFact]
     public async Task Without_its_token_the_tools_read_nothing()
     {
         await using var app = await StartAsync();

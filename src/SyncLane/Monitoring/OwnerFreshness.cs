@@ -76,4 +76,10 @@ public sealed record OwnerFreshness
 
     /// <summary>A pause of the queue or of this owner holds its jobs back.</summary>
     public bool Paused { get; init; }
+
+    /// <summary>
+    /// What the latest second look at the owner's finished days found (<c>verify</c>). <c>null</c> when none has read a
+    /// page yet, or the type takes none: then nobody has checked whether something is missing.
+    /// </summary>
+    public LookResult? LastLook { get; init; }
 }

@@ -71,13 +71,14 @@ The first digit is the area:
 
 ## Running jobs
 
-These are written to the `error` column of the job, which ends `abandoned`.
+These are written to the `error` column of the job, which ends `abandoned`, except where the row says otherwise.
 
 | Code | Kind | Cause | Fix |
 | --- | --- | --- | --- |
 | `SL4001` | Configuration | A worker took a job whose type has no handler in that process, usually because instances run different versions or configurations. | Declare the type on every instance that runs workers, then requeue. |
 | `SL4002` | Internal | The job was taken more often than its attempts allow without ever reporting a result. Its worker most likely dies while running it. | Look for crashes or out-of-memory kills during this job, fix them, then requeue. |
 | `SL4003` | Throttled | A request would have waited for a rate budget's token longer than `MaxBudgetWait`, so the job gave its slot back. The attempt does not count, the job keeps its cursor and runs again when the token is due. Written to the `error` column while the job waits. | Nothing, if it is rare. If it is common, the budget is smaller than the work: raise its limit if the API allows, or plan fewer jobs. |
+| `SL4004` | Configuration | On three or more of the last seven days, second looks (`verify`) found records that the first reading of a job type had missed. Nothing failed, and the records are stored now, up to two days late. Shown by `GetProblemsAsync`, never written to a job. Most likely the API shows some changes later than `overlap` covers. | Raise the type's `overlap` above the delay the API's documentation states, and give a recipe that delay as `window.lateBy`. A list paged by `page` or `offset` also needs an `overlap` of at least `every`. The entry goes away once fewer than three of the last seven days lacked records. |
 
 ## The HTTP source
 

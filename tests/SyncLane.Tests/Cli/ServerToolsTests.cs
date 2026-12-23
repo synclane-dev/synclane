@@ -197,6 +197,36 @@ public sealed class ServerToolsTests
     }
 
     [Fact]
+    public async Task Records_that_keep_missing_are_a_cause_and_not_a_failure_of_no_jobs()
+    {
+        _api.Answer("problems", """
+            [{ "queue": "shop.stores", "code": "SL4004", "types": ["orders", "refunds"], "jobs": 0, "owners": 3, "lastSeen": "2026-12-13T00:00:00+00:00", "example": "raise it" }]
+            """);
+
+        var text = await Tools().StatusAsync();
+
+        Assert.Contains("Second looks keep finding records of orders, refunds on shop.stores that the first reading had missed, last for 2026-12-13.", text.Split("\n\n")[1]);
+        Assert.Contains("SL4004: ", text);
+        Assert.DoesNotContain("0 jobs", text);
+        Assert.DoesNotContain("raise it", text);
+    }
+
+    [Theory]
+    [InlineData("""{ "finished": true, "records": 120, "missing": 3, "outdated": 1 }""", "read a second time up to 2026-12-14 00:00 UTC (12 h ago), 120 records, 3 of them missing before and 1 outdated.")]
+    [InlineData("""{ "finished": true, "records": 120 }""", "120 records, not known how many were missing.")]
+    [InlineData("""{ "finished": true, "records": 0, "missing": 0 }""", "which returned no records and so confirms nothing.")]
+    [InlineData("""{ "finished": false, "records": 5, "missing": 0, "outdated": 0 }""", "being read a second time, so far up to")]
+    [InlineData("null", "no job is open.")]
+    public async Task An_owner_s_second_look_says_no_more_than_it_knows(string look, string expected)
+    {
+        _api.Answer("freshness?owner=7", Page($$"""
+            { "queue": "shop.stores", "owner": "7", "type": "orders", "lastLook": {{look.Replace("{ ", "{ \"lookedTo\": \"2026-12-14T00:00:00+00:00\", ", StringComparison.Ordinal)}} }
+            """));
+
+        Assert.Contains(expected, await Tools().OwnerAsync("7"));
+    }
+
+    [Fact]
     public async Task A_failure_s_code_comes_with_its_cause_and_fix_from_the_catalog()
     {
         _api.Answer("problems", """[{ "queue": "shop.stores", "code": "SL5106", "jobs": 3, "abandoned": 0, "owners": 1 }]""");
