@@ -245,7 +245,7 @@ The rules of a handler:
 
 ### Step 4b. A recipe
 
-Write the recipe with `synclane init` from a curl that works, add `"window": { "lateBy": 60 }` when the API's documentation says a change can take up to a minute to show up in the list ([Q7](#2-questions-to-answer-first)), check it with `synclane test` (two pages, no database), and keep it in the project, for example `Sync/Recipes/orders.jsonc`. Then a credential store over the project's own storage:
+Write the recipe with `synclane init` from a curl that works, add `"window": { "lateBy": 60 }` when the API's documentation says a change can take up to a minute to show up in the list ([Q7](#2-questions-to-answer-first)), check it with `synclane test` (two pages and a few questions, no database) until it lists nothing under "Before you use it" that you have not changed or looked up in the API's documentation, and keep it in the project, for example `Sync/Recipes/orders.jsonc`. Then a credential store over the project's own storage:
 
 ```csharp
 public sealed class ShopCredentials(AppDb db) : ICredentialStore
@@ -280,7 +280,7 @@ builder.Services.AddSyncLaneHttp(http =>
 
 A record the API deletes stays in the table, and nothing fails. For a resource read as a full list (`Snapshot` in [step 5](#step-5-declare-the-queue)) that pages by a cursor or not at all, write `table => table.MarkGone()`: a record that three runs in a row did not find gets the time in `gone_at`, its row stays, and every query that wants only the records that are there adds `WHERE gone_at IS NULL`. It is refused at start-up where it could not be right ([Records the list no longer has](recipes.md#records-the-list-no-longer-has)). For a resource read by time range there is no such mark: use what the API offers, such as a status field or a webhook, and write down what the project does today about deleted records.
 
-**Done when** `synclane test Sync/Recipes/orders.jsonc` reads two pages and the application starts without a recipe error.
+**Done when** `synclane test Sync/Recipes/orders.jsonc` reads two pages, each point it lists is changed or explained, and the application starts without a recipe error.
 
 ### Step 5. Declare the queue
 
@@ -617,6 +617,7 @@ The gates of [section 5](#5-prove-it), shorter: the project's tests pass unchang
 | Taking an empty list for "nothing changed" | An API with a fault of its own can answer `200` with an empty list. Its window counts as read, and the records in it are missing for good. Nothing fails. | `verify: true` on the windowed type ([step 5](#step-5-declare-the-queue)). |
 | Taking an owner without failed jobs for one whose data is complete | A record the API left out fails nothing, and an owner nobody looked at again looks the same as one that was checked. | `LastLook` of `GetFreshnessAsync`: `null` means nobody looked, and `Records` 0 that the look confirmed nothing. For one owner now: `VerifyAsync` ([step 9](#step-9-refresh-on-demand-and-new-accounts)). |
 | A recipe that pages by number or offset and sends `{{window.start}}` without `{{window.end}}` | History is read once, from the first page to the last: a record that changes meanwhile hides another for good. Every slice also reads everything up to the present. A warning at start-up says so. | Send `{{window.end}}` when the API takes an end; otherwise page by [`changeTime`](recipes.md#paging-by-change-time) when the list can be sorted by when records changed, oldest first, or by a cursor if it has one. |
+| A time filter that goes by when a record was created | A change to an older record is outside every new window and never comes. Nothing fails. | The API's parameter for "changed since". `synclane test` says which date the window goes by. |
 | Going live because `synclane test` passed | It shows that the API answers as the recipe says, not that records survive changes, outages and restarts in the months after. | `synclane rehearse` with the settings in the code ([step 5](#step-5-declare-the-queue)). |
 | A slice that takes hours for the biggest owner | A failure late in the slice repeats most of it. | A slice that finishes in minutes at the API's rate. |
 | Looping over all pages in one handler call | Nothing is saved until the end; a crash starts over. | Return after one page. |

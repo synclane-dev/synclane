@@ -14,7 +14,7 @@ internal static class InitCommand
     {
         var output = new Option<string?>("--out", "-o")
         {
-            Description = "The file to write. By default, the name of the resource with .jsonc, in the current folder."
+            Description = "The file to write. By default, the name of the resource with .jsonc, in the current folder. A folder that does not exist is created."
         };
         var force = new Option<bool>("--force") { Description = "Replace the file if it exists." };
         var curl = new Argument<string[]>("curl")
@@ -39,7 +39,9 @@ internal static class InitCommand
     internal static async Task<(int Code, string? Path)> WriteAsync(
         IReadOnlyList<string> words, string? output, bool force, CliHost host, CancellationToken cancellationToken, Func<string, SyncError?>? allowed = null)
     {
-        var curl = words.Count > 0 ? CurlCommand.Parse(words)
+        // A curl in quotes arrives as one word, unread by the shell, just as a piped one does.
+        var curl = words is [{ } whole] && whole.TrimStart().StartsWith("curl ", StringComparison.Ordinal) ? CurlCommand.Parse(whole)
+            : words.Count > 0 ? CurlCommand.Parse(words)
             : host.Piped is { } piped ? CurlCommand.Parse(await piped.ReadToEndAsync(cancellationToken))
             : SyncResult<CurlCommand>.Failure(CliErrors.CurlWithoutUrl());
         if (!curl.Succeeded)
@@ -60,6 +62,7 @@ internal static class InitCommand
             return (host.Fail(probed.Errors), null);
 
         var recipe = probed.Value!;
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         await File.WriteAllTextAsync(path, RecipeText.Write(recipe.Recipe, recipe.Comments, recipe.Notes), cancellationToken);
 
         var console = host.Out;

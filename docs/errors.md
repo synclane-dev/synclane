@@ -186,6 +186,7 @@ Recipes are checked when they are loaded, and every problem is reported at once.
 | `SL6023` | Validation | An option of `synclane rehearse` cannot be read. The message names it. | Give a length such as `90s`, `15m`, `1h` or `7d`, or the path of one field such as `'$.id'`, in quotes. |
 | `SL6024` | Unavailable | A rehearsal stopped because something it waited for took longer than 20 seconds; the message says what, most likely the database. It says nothing about the recipe. | Run it again when the machine and the server are less busy. |
 | `SL6025` | Validation | `--overlap` or `--slice` was given to `synclane rehearse` for a recipe without a time window, where each run reads the whole list. | Leave the option out, or write `{{window.start}}` into the request if the API can list what changed since a time. |
+| `SL6026` | Validation | The API gives fewer records per page than the recipe's `pagination.size`, and more follow on the next page. A job takes a page shorter than its size for the last, so it would stop there and lose the rest. The test fails. | Set `pagination.size` to the number the message names, or to the most the API's documentation says it gives, and test again. |
 
 ## The HTTP endpoints
 

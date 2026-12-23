@@ -13,17 +13,32 @@ internal sealed class TestCredentials(TestCredentials.Given given) : ICredential
     /// <summary>The values gathered for the test, shared by every scope that asks for them.</summary>
     internal sealed class Given(Credential credential)
     {
-        public Credential Credential => credential;
+        public Credential Credential { get; private set; } = credential;
 
         /// <summary>Whether the token endpoint replaced the refresh token during the test.</summary>
-        public bool Rotated { get; set; }
+        public bool Rotated { get; private set; }
+
+        /// <summary>Goes on with the new refresh token: some providers take the old one, sent again, for a theft and end the connection.</summary>
+        public void Rotate(string refreshToken)
+        {
+            Rotated = true;
+            Credential = new Credential
+            {
+                Token = Credential.Token,
+                Username = Credential.Username,
+                Password = Credential.Password,
+                ClientId = Credential.ClientId,
+                ClientSecret = Credential.ClientSecret,
+                RefreshToken = refreshToken
+            };
+        }
     }
 
     public ValueTask<Credential?> GetAsync(CredentialKey key, CancellationToken cancellationToken) => ValueTask.FromResult<Credential?>(given.Credential);
 
     public ValueTask SaveRefreshTokenAsync(CredentialKey key, string refreshToken, CancellationToken cancellationToken)
     {
-        given.Rotated = true;
+        given.Rotate(refreshToken);
         return ValueTask.CompletedTask;
     }
 

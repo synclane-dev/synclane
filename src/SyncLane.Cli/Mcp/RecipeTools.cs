@@ -63,7 +63,9 @@ internal sealed partial class RecipeTools(CliHost host)
                 {
                     Name = "synclane_test",
                     Description = "Runs a recipe for two pages against the real API, without a database, and reports its records' " +
-                                  "fields, whether the key is unique and whether page 2 brought new records. Structure only, never data.",
+                                  "fields, whether the key is unique and whether page 2 brought new records. Asks up to six more times whether the API " +
+                                  "keeps to the time window, by which date, and to the page size, and lists what to change. A parameter's name " +
+                                  "comes from the API's documentation: write it into the recipe and test again. Structure only, never data.",
                     OpenWorld = true,
                     ReadOnly = true
                 }),

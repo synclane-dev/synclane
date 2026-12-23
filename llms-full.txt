@@ -6,7 +6,7 @@ Every page listed under Docs and Running it, in one file: [llms-full.txt](https:
 
 Notes for writing recipes:
 
-- Start from a curl that works. `synclane init` (the `SyncLane.Cli` tool) sends it once and writes a draft with a comment beside every guess; `synclane test` runs a recipe for two pages without a database and reports structure, never data; `synclane rehearse` runs it with its settings through a year's worth of faults against a local twin of the API and says whether a record was lost, why, and what keeps it. Rehearse every recipe before it goes live: a lost record fails nothing. `synclane mcp` gives an AI assistant the same as tools; with the .NET 10 SDK it runs without installing as `dnx SyncLane.Cli --yes mcp`, and it is listed in the MCP Registry as `io.github.synclane-dev/synclane`.
+- Start from a curl that works. `synclane init` (the `SyncLane.Cli` tool) sends it once and writes a draft with a comment beside every guess; `synclane test` runs a recipe for two pages without a database, asks the API whether it keeps to the time window and the page size, and reports structure, never data; `synclane rehearse` runs it with its settings through a year's worth of faults against a local twin of the API and says whether a record was lost, why, and what keeps it. Rehearse every recipe before it goes live: a lost record fails nothing. `synclane mcp` gives an AI assistant the same as tools; with the .NET 10 SDK it runs without installing as `dnx SyncLane.Cli --yes mcp`, and it is listed in the MCP Registry as `io.github.synclane-dev/synclane`.
 - A recipe never holds a credential. It names one (`"auth": { "type": "bearer", "credential": "example-shop" }`); the application's credential store, or an environment variable when testing, supplies the value. Never write a token, key or password into a recipe, a curl you suggest, or a reply.
 - Every field is described in the JSON Schema; put `"$schema"` at the top of a recipe for completion in an editor.
 - Requests go only to the host a recipe names, or to one of the hosts it lists in `request.hosts` when the host is made from the owner's values; redirects are not followed. Values an account needs besides its key (a marketplace, a region) come from the owner as `{{owner.<value>}}`; `{{request.id}}` is a new UUID per request.
@@ -264,7 +264,7 @@ The rules of a handler:
 
 ### Step 4b. A recipe
 
-Write the recipe with `synclane init` from a curl that works, add `"window": { "lateBy": 60 }` when the API's documentation says a change can take up to a minute to show up in the list ([Q7](#2-questions-to-answer-first)), check it with `synclane test` (two pages, no database), and keep it in the project, for example `Sync/Recipes/orders.jsonc`. Then a credential store over the project's own storage:
+Write the recipe with `synclane init` from a curl that works, add `"window": { "lateBy": 60 }` when the API's documentation says a change can take up to a minute to show up in the list ([Q7](#2-questions-to-answer-first)), check it with `synclane test` (two pages and a few questions, no database) until it lists nothing under "Before you use it" that you have not changed or looked up in the API's documentation, and keep it in the project, for example `Sync/Recipes/orders.jsonc`. Then a credential store over the project's own storage:
 
 ```csharp
 public sealed class ShopCredentials(AppDb db) : ICredentialStore
@@ -299,7 +299,7 @@ builder.Services.AddSyncLaneHttp(http =>
 
 A record the API deletes stays in the table, and nothing fails. For a resource read as a full list (`Snapshot` in [step 5](#step-5-declare-the-queue)) that pages by a cursor or not at all, write `table => table.MarkGone()`: a record that three runs in a row did not find gets the time in `gone_at`, its row stays, and every query that wants only the records that are there adds `WHERE gone_at IS NULL`. It is refused at start-up where it could not be right ([Records the list no longer has](recipes.md#records-the-list-no-longer-has)). For a resource read by time range there is no such mark: use what the API offers, such as a status field or a webhook, and write down what the project does today about deleted records.
 
-**Done when** `synclane test Sync/Recipes/orders.jsonc` reads two pages and the application starts without a recipe error.
+**Done when** `synclane test Sync/Recipes/orders.jsonc` reads two pages, each point it lists is changed or explained, and the application starts without a recipe error.
 
 ### Step 5. Declare the queue
 
@@ -636,6 +636,7 @@ The gates of [section 5](#5-prove-it), shorter: the project's tests pass unchang
 | Taking an empty list for "nothing changed" | An API with a fault of its own can answer `200` with an empty list. Its window counts as read, and the records in it are missing for good. Nothing fails. | `verify: true` on the windowed type ([step 5](#step-5-declare-the-queue)). |
 | Taking an owner without failed jobs for one whose data is complete | A record the API left out fails nothing, and an owner nobody looked at again looks the same as one that was checked. | `LastLook` of `GetFreshnessAsync`: `null` means nobody looked, and `Records` 0 that the look confirmed nothing. For one owner now: `VerifyAsync` ([step 9](#step-9-refresh-on-demand-and-new-accounts)). |
 | A recipe that pages by number or offset and sends `{{window.start}}` without `{{window.end}}` | History is read once, from the first page to the last: a record that changes meanwhile hides another for good. Every slice also reads everything up to the present. A warning at start-up says so. | Send `{{window.end}}` when the API takes an end; otherwise page by [`changeTime`](recipes.md#paging-by-change-time) when the list can be sorted by when records changed, oldest first, or by a cursor if it has one. |
+| A time filter that goes by when a record was created | A change to an older record is outside every new window and never comes. Nothing fails. | The API's parameter for "changed since". `synclane test` says which date the window goes by. |
 | Going live because `synclane test` passed | It shows that the API answers as the recipe says, not that records survive changes, outages and restarts in the months after. | `synclane rehearse` with the settings in the code ([step 5](#step-5-declare-the-queue)). |
 | A slice that takes hours for the biggest owner | A failure late in the slice repeats most of it. | A slice that finishes in minutes at the API's rate. |
 | Looping over all pages in one handler call | Nothing is saved until the end; a crash starts over. | Return after one page. |
@@ -717,7 +718,7 @@ flowchart LR
 - where the records are;
 - how to page:
   - a `Link` header;
-  - a next URL;
+  - a next URL, or by number when that URL or the `Link` header holds a page number;
   - a cursor, or `has_more` with the last record's id;
   - the page or offset already in the query;
 - which query values are the time window, and in which format;
@@ -728,7 +729,7 @@ Each field it inferred has a comment above it saying why. Notes at the top say w
 
 The token in the curl is used for that one request and is written nowhere: the recipe's `auth` names a credential instead. To keep the token out of your shell history, pipe the curl in: `pbpaste | synclane init` on macOS, `Get-Clipboard | synclane init` in PowerShell.
 
-`init` never replaces a file unless you pass `--force`; `--out` names another file. A URL that redirects is refused, because recipes do not follow redirects; the message says what to use instead.
+`init` never replaces a file unless you pass `--force`; `--out` names another file, such as `recipes/orders.jsonc`, and creates its folder if needed. A URL that redirects is refused, because recipes do not follow redirects; the message says what to use instead.
 
 Then run the recipe for two pages, without a database:
 
@@ -745,11 +746,24 @@ Page 2     100 records     380 ms
 Fields:  id, number, status, updated_at, customer, lines, and 14 more
 Key:     $.id, unique across 200 records.
 Paging:  page 2 brought new records; more pages follow.
+Window:  the API goes by $.updated_at, and keeps to an earlier end too.
+Version: $.updated_at. Give it to the destination with VersionedBy("$.updated_at"), so an older copy never replaces a newer one.
 
 The recipe works.
 ```
 
 `test` runs the recipe through the same handler a job uses.
+
+**What it asks besides.** A recipe can read two pages and still be wrong in a way that fails nothing, so `test` sends the same request again with a narrower window, or for another page, up to six times in all, and reads the answer from the records' dates:
+
+| It asks | It finds |
+| --- | --- |
+| For a later `{{window.start}}` | A start the API ignores, and a window that goes by when a record was created: changes to older records then never come. |
+| For an earlier `{{window.end}}` | An end the API ignores, such as a parameter with a wrong name. |
+| For a time, when `window.format` is `date` | Whether the API takes one, so that a run does not read its whole day again. |
+| For the next page, when page 1 is shorter than `size` | An API that gives less than was asked for. The job would stop after page 1, so the test fails with `SL6026`. |
+
+What it finds is listed under "Before you use it", with what to change. It is a hint and not a proof: it goes by the records on the first page, and says so when they are too few or too close together to tell. A longer `--since` gives it more. `test` does not guess parameter names: when the API's documentation names one for the end, write it into the recipe with `{{window.end}}` and test again.
 
 **Credentials.** `test` reads the credential from the environment, or asks for it in the terminal without showing it. The variables are named after the credential:
 
@@ -1112,7 +1126,7 @@ With `page` and `offset`, a window that is read only once is read from its last 
 
 When a job reads forwards and an attempt fails after it saved a page, it starts again from the first page, once. While it waited to try again, records that changed left their places and the ones after them moved up: going on from page 5 would skip them for good. Pages read twice are written twice, which the sinks allow for. If the job fails again, it goes on from where it stopped, so a page that always fails still uses up its attempts. A job handed back without failing, by a pause, a postponement or a stopping worker, goes on from its page, and so do a job that reads backwards and the other paging types, whose cursor points at a record.
 
-**A next page given as a URL can hold a page number too.** Look at one: if it says `page=2`, records are skipped as described above, and `nextUrl` and `linkHeader` cannot read backwards. Write such a recipe with `page` instead, and send `{{window.end}}` if the API takes it.
+**A next page given as a URL can hold a page number too.** Look at one: if it says `page=2`, records are skipped as described above, and `nextUrl` and `linkHeader` cannot read backwards. Write such a recipe with `page` instead, and send `{{window.end}}` if the API takes it. `synclane init` drafts it that way, and `synclane test` says so of a recipe that does not.
 
 **A recipe that sends `{{window.start}}` only** gets everything from there to the present, on every slice of history: a year in slices of a day asks for the last day 365 times. Send `{{window.end}}` when the API takes one. When it does not, page by `changeTime` if the list can be sorted by when records changed: each slice then stops where the next one begins. Otherwise, with a cursor, make `slice` as long as `horizon`, so history is asked for once, by one job. Not with `page` or `offset`: each slice then reads what the ones before it skipped, all but the oldest, so fewer slices lose more.
 
@@ -1838,7 +1852,7 @@ The assistant runs where it already runs, with your own account. SyncLane calls 
 }
 ```
 
-Name a version, as in `"SyncLane.Cli@0.11.0"`, to keep every machine on the same one. Without the .NET SDK, run it in Docker from the repository's `Dockerfile`: build it once with `docker build -t synclane-mcp https://github.com/synclane-dev/synclane.git`, then use `"command": "docker", "args": ["run", "-i", "--rm", "-v", "${PWD}:/recipes", "synclane-mcp"]`; the recipes are read and written in the folder mounted at `/recipes`.
+Name a version, as in `"SyncLane.Cli@0.15.0"`, to keep every machine on the same one. Without the .NET SDK, run it in Docker from the repository's `Dockerfile`: build it once with `docker build -t synclane-mcp https://github.com/synclane-dev/synclane.git`, then use `"command": "docker", "args": ["run", "-i", "--rm", "-v", "${PWD}:/recipes", "synclane-mcp"]`; the recipes are read and written in the folder mounted at `/recipes`.
 
 To have the command in your terminal as well, install it once instead:
 
@@ -1879,7 +1893,7 @@ The tools read and write recipes only in the folder the assistant starts the ser
 | `synclane_recipe_schema` | The recipe's JSON Schema, with every field described. | No |
 | `synclane_init` | `synclane init`: sends your curl once, writes a draft with a comment beside every guess, and returns it. | Yes, once, to the URL in the curl |
 | `synclane_check` | Reads a recipe file and names every problem with how to fix it. | No |
-| `synclane_test` | `synclane test`: runs the recipe for two pages without a database and reports the records' fields, whether the key is unique and whether paging works. A recipe that uses the owner's values (`{{owner.region}}`) takes them in `values`. | Yes, to the recipe's URL |
+| `synclane_test` | `synclane test`: runs the recipe for two pages without a database and reports the records' fields, whether the key is unique and whether paging works. It asks up to six more times with a narrower window or another page, and [says what the recipe gets wrong](recipes.md#starting-from-a-curl) though it reads: a filter that goes by creation, an end the API ignores, pages shorter than the recipe says. A recipe that uses the owner's values (`{{owner.region}}`) takes them in `values`. | Yes, to the recipe's URL |
 | `synclane_rehearse` | `synclane rehearse`: runs the recipe through a year's worth of faults and says whether a record was lost, why, and what keeps it. | Only to the PostgreSQL you name |
 | `synclane_explain_error` | What a code such as `SL5106` means and how to fix it. | No |
 
@@ -2181,6 +2195,7 @@ Recipes are checked when they are loaded, and every problem is reported at once.
 | `SL6023` | Validation | An option of `synclane rehearse` cannot be read. The message names it. | Give a length such as `90s`, `15m`, `1h` or `7d`, or the path of one field such as `'$.id'`, in quotes. |
 | `SL6024` | Unavailable | A rehearsal stopped because something it waited for took longer than 20 seconds; the message says what, most likely the database. It says nothing about the recipe. | Run it again when the machine and the server are less busy. |
 | `SL6025` | Validation | `--overlap` or `--slice` was given to `synclane rehearse` for a recipe without a time window, where each run reads the whole list. | Leave the option out, or write `{{window.start}}` into the request if the API can list what changed since a time. |
+| `SL6026` | Validation | The API gives fewer records per page than the recipe's `pagination.size`, and more follow on the next page. A job takes a page shorter than its size for the last, so it would stop there and lose the rest. The test fails. | Set `pagination.size` to the number the message names, or to the most the API's documentation says it gives, and test again. |
 
 ## The HTTP endpoints
 
@@ -2232,7 +2247,9 @@ synclane test orders.jsonc
 `test` runs the recipe for two pages through the same code your application uses, with no database. It reports:
 - the fields it found;
 - whether the record key is unique;
-- whether page 2 brought new records.
+- whether page 2 brought new records;
+- whether the API keeps to the recipe's time window, and by which of a record's dates;
+- what else to change before you use it, such as a page size the API does not give.
 
 It never prints record values, cursors or credentials. It exits with 1 when the recipe does not work, so it can run in CI.
 
@@ -2467,7 +2484,7 @@ The same pages, as a website: [synclane-dev.github.io/synclane](https://synclane
 
 ## Project status
 
-Version 0.12. Before 1.0 a minor version may still change the API; every change is listed in [CHANGELOG.md](CHANGELOG.md). The design comes from a job system that has synced external APIs for many accounts in production; this repository is a clean, general rewrite with its own tests, run on PostgreSQL 14 to 18 and through PgBouncer, but this code has not yet run in production itself. Try it on something that is allowed to fail first.
+Version 0.15. Before 1.0 a minor version may still change the API; every change is listed in [CHANGELOG.md](CHANGELOG.md). The design comes from a job system that has synced external APIs for many accounts in production; this repository is a clean, general rewrite with its own tests, run on PostgreSQL 14 to 18 and through PgBouncer, but this code has not yet run in production itself. Try it on something that is allowed to fail first.
 
 ## Development
 
