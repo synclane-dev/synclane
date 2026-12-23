@@ -616,7 +616,7 @@ The gates of [section 5](#5-prove-it), shorter: the project's tests pass unchang
 | Renaming the application in a rolling deploy | The new instances are refused (`SL1011`) while the old ones run the queues, and the rollout never finishes. | Switch the old name off first ([step U3](#step-u3-name-the-application-and-its-roles)). |
 | Many applications and replicas on one PostgreSQL, connections never counted | `too many clients` when the last replica starts. | Count each instance's listening connection and pool against `max_connections` ([step 12](#step-12-deploy)). |
 | A job type declared with its own handler and also given a recipe | The application does not start (`SL5015`). | One or the other per job type; a recipe's type uses `HttpRecipeHandler`. |
-| Listening through PgBouncer in transaction mode | Live changes never arrive, and other clients see timeouts. | `ListenConnectionString` around the pooler, or listening switched off from the monitor (`SetListeningAsync`). |
+| Listening through PgBouncer in transaction mode | Live changes never arrive: SyncLane logs a warning and workers poll. In versions up to 0.14.0 other clients could also time out. | `ListenConnectionString` around the pooler, or listening switched off from the monitor (`SetListeningAsync`). |
 | Deleting job rows by hand | A returning owner never loads its history again. | `ForgetOwnerAsync`. |
 | Following this page over the project's own `CLAUDE.md` or `ARCHITECTURE.md` | The integration breaks the project's conventions. | The project's rules first; this page inside them. |
 | Copying a business rule into the handler | Two copies drift apart; the old and new data stop matching. | Call the service that holds the rule today. |

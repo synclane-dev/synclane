@@ -16,9 +16,8 @@ public sealed partial class SyncLaneOptions
     /// once and feed <see cref="ISyncLaneMonitor.WatchAsync"/>. Leave it out to listen on <see cref="ConnectionString"/>.
     /// Set it when <see cref="ConnectionString"/> goes through a pooler in transaction mode, which accepts <c>LISTEN</c>
     /// but never delivers what it hears: point it at the server itself, or at a pooler in session mode. Whichever is
-    /// used, the connection first checks, on a channel of its own, that it hears a probe sent through
-    /// <see cref="ConnectionString"/>. If it does not, it logs a warning and stops listening, and workers look for jobs
-    /// every <see cref="PollInterval"/>.
+    /// used, the connection first checks that it hears what is sent through <see cref="ConnectionString"/>. If it does
+    /// not, it logs a warning and stops listening, and workers look for jobs every <see cref="PollInterval"/>.
     /// </summary>
     public string? ListenConnectionString { get; set; }
 
