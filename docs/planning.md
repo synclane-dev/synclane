@@ -33,7 +33,7 @@ You declare each job type as one of two kinds.
 **Windowed**: a type that reads a range of time, like orders.
 
 - `initial` jobs that cover the range from the horizon to today in slices, newest first. Each slice is read once.
-- If `every` is set: one `recurring` job per period whose window starts where coverage ends (minus `overlap`) and ends at the time of planning. When the API pages by number or offset, set `overlap` to at least `every`: records that change while a window is read move the ones after them, and only a second read finds the one skipped. A recipe that does so with less logs a warning at start-up. With such an overlap, a window planned late is read twice as well: a slow page, a rate budget's pause or a restart makes the next window longer than the overlap, so the window after it reaches back to where that one's new part began. Once: the window that reads it again is new for only a period.
+- If `every` is set: one `recurring` job per period whose window starts where coverage ends (minus `overlap`) and ends at the time of planning. When the API pages by number or offset, set `overlap` to at least `every`: records that change while a window is read move the ones after them, and only a second read finds the one skipped. A recipe that does so with less logs a warning at start-up. With such an overlap, a window planned late is read twice as well: a slow page, a rate budget's pause or a restart makes the next window longer than the overlap, so the window after it reaches back to where that one's new part began. After a window that took over from abandoned ones, it reaches back to where the oldest of them started, since nothing they covered had been read. Once: the window that reads it again is new for only a period.
 - A recurring window longer than a slice (and the overlap) is cut into parts at multiples of `slice` since 1970, newest first: the first window of a new owner, which starts at midnight, or the one after an outage. A slice is the most one job should read, so a window that grew past it would otherwise run into the page limit, be given up, and hand the same window to the next one. Like history, the older parts are read once.
 - A recipe that pages by number or offset reads a window that is read once from the last page to the first, so that records changing meanwhile make it skip none. For that it must send `{{window.end}}`; one that does not logs a warning at start-up, and pages better by `changeTime` ([Pagination](recipes.md#pagination)).
 - If `verify` is set: a second look at finished days, one `manual` job per owner and day, described [below](#a-second-look-at-finished-days).
@@ -50,6 +50,7 @@ if no recurring job of this type is outstanding and none was created in the curr
     from  = the newest window_end among all the owner's jobs of this type
     start = from - Overlap, or the oldest start of abandoned recurring jobs if that is earlier
     if Overlap >= every: start = the newest window_end before from, if that is earlier
+                         (the start of the abandoned jobs instead, when the newest window replaced some)
     if now - start <= max(Slice, every) + Overlap:
         insert recurring job (start, now), deleting those abandoned recurring jobs
     else:
