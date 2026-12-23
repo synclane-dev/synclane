@@ -23,6 +23,9 @@ internal sealed record RehearsalSettings(TimeSpan Every, TimeSpan Overlap, TimeS
     /// <summary>Whether the recipe asks for a range of time. One that does not reads the whole list on each run.</summary>
     public bool HasWindow { get; init; } = true;
 
+    /// <summary>Whether the table marks the records the list no longer has.</summary>
+    public bool MarkGone { get; init; }
+
     /// <summary>How many records exist before the first job: a few slices of history to load while the rest goes on, or a list short enough to be read on each run.</summary>
     public int HistoryRecords => HasWindow ? 5000 : 500;
 

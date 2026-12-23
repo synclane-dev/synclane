@@ -321,6 +321,28 @@ public sealed class RehearsalTests : IDisposable
         Assert.True(end.Hazards is { MovedPages: > 40, StalePages: 6, Kills: 24, DatabaseOutages: 4, Deploys: 12 }, $"{end}");
     }
 
+    [PostgresFact]
+    public async Task A_table_that_does_not_mark_what_is_gone_keeps_every_deleted_record()
+    {
+        var end = await LiveJsonAsync(Without(Json(Paging("cursor")), "since", "until"), Whole(), Trouble.All | Vanishing);
+
+        Assert.True(end.Hazards.Deletions > 10 && end.Extra == end.Hazards.Deletions, $"{end}");
+        Assert.True(end is { Lost: 0, Old: 0 }, $"{end}");
+    }
+
+    /// <summary>Lists come short, whole for a while empty, and lose records that come back: none of that may mark a record the API has.</summary>
+    [PostgresTheory]
+    [InlineData("cursor", 1)]
+    [InlineData("last record", 2)]
+    [InlineData("next URL", 3)]
+    public async Task A_table_that_marks_what_is_gone_marks_every_deleted_record_and_no_other(string paging, int seed)
+    {
+        var end = await LiveJsonAsync(Without(Json(Paging(paging)), "since", "until"), Whole() with { MarkGone = true }, Trouble.All | Vanishing, seed);
+
+        Assert.True(end.IsClean, $"{end}");
+        Assert.True(end.Hazards is { Deletions: > 10, ShortLists: > 8, Absences: > 5, Kills: 24, StalePages: 6 }, $"{end}");
+    }
+
     /// <summary>Two at once, as an assistant may ask: they wait for each other, since they would hold each other's clock.</summary>
     [PostgresFact]
     public async Task An_assistant_gets_the_report_of_one_world_and_sees_each_line_as_it_is_written()
@@ -444,12 +466,14 @@ public sealed class RehearsalTests : IDisposable
     /// <summary>On the server itself: a pooler does not know a database created a moment ago.</summary>
     private Task<WorldEnd> LiveAsync(string paging, RehearsalSettings settings) => LiveJsonAsync(Json(Paging(paging), lateBy: 60), settings);
 
-    private async Task<WorldEnd> LiveJsonAsync(string json, RehearsalSettings settings)
+    private const Trouble Vanishing = Trouble.Deletions | Trouble.ShortLists | Trouble.Absences;
+
+    private async Task<WorldEnd> LiveJsonAsync(string json, RehearsalSettings settings, Trouble trouble = Trouble.All, int seed = 1)
     {
         var host = Host(null);
         await using var database = await RehearsalDatabase.CreateAsync(PostgresTest.ListenConnectionString!, host, CancellationToken.None);
         var recipe = Twin.Rehearsed(HttpRecipe.Parse(json).Value!);
-        var lived = await new RehearsedWorld(recipe, settings, new OneOwner([]), database.Connection, seed: 1).LiveAsync(CancellationToken.None);
+        var lived = await new RehearsedWorld(recipe, settings, new OneOwner([]), database.Connection, seed, trouble).LiveAsync(CancellationToken.None);
         Assert.True(lived.Succeeded, string.Join(" ", lived.Errors));
         return lived.Value!;
     }
@@ -457,6 +481,8 @@ public sealed class RehearsalTests : IDisposable
     /// <summary>The command's defaults, for a third of its time: every fault still happens.</summary>
     private static RehearsalSettings Settings() => new(
         TimeSpan.FromMinutes(15), TimeSpan.FromMinutes(15), TimeSpan.FromDays(1), RehearsalSettings.DefaultKey, RehearsalSettings.DefaultVersion) { Windows = 96 };
+
+    private static RehearsalSettings Whole() => Settings() with { Overlap = TimeSpan.Zero, HasWindow = false };
 
     private static async Task<List<(string Id, int Version)>> ReadAllAsync(Twin twin, HttpRecipe recipe, DateTimeOffset until, Func<Task>? betweenPages = null)
     {

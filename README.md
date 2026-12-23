@@ -133,6 +133,7 @@ That is the whole integration. The table is created at start-up, the planner run
 | Everything about an account gone for good | `syncLane.ForgetOwnerAsync(queue, owner)` |
 | One failed job tried again, from where it stopped | `monitor.RequeueJobAsync(id)`; every job with one error code: `RequeueByCodeAsync` |
 | A window fetched again from its first page | `monitor.RestartJobAsync(id)` |
+| To know which records the API deleted | `WriteToPostgres("shop_products", table => table.MarkGone())` on a `Snapshot` type: their rows stay, with the time in `gone_at` ([how it decides](docs/recipes.md#records-the-list-no-longer-has)) |
 | One job never to run, so the jobs behind it go on | `monitor.SkipJobAsync(id, reason)` |
 | An API called more gently for a while | `monitor.LimitBudgetAsync(budget, key, limit, per, reason, until: ...)` |
 | An application's syncing stopped or started, without a deploy | `monitor.SetSwitchAsync(application, role, runWorkers, runPlanner, reason)`: kept in the database, read by every instance when it starts |

@@ -26,7 +26,14 @@ internal sealed class TwinRecords
     /// <summary>Records a hazard has struck. They change no more: a later change would be read, and hide what the hazard did.</summary>
     private readonly HashSet<int> _struck = [];
 
-    public IReadOnlyList<TwinRecord> Truth => _records;
+    private readonly HashSet<int> _deleted = [];
+    private readonly Dictionary<int, DateTimeOffset> _absent = [];
+
+    /// <summary>The records the API has: all that were made, less the deleted ones.</summary>
+    public IReadOnlyList<TwinRecord> Truth => _deleted.Count == 0 ? _records : [.. _records.Where(record => !_deleted.Contains(record.Index))];
+
+    /// <summary>The ids of the records that were deleted.</summary>
+    public HashSet<string> Deleted => [.. _deleted.Select(index => _records[index].Id)];
 
     public int Changes { get; private set; }
 
@@ -75,6 +82,22 @@ internal sealed class TwinRecords
         return true;
     }
 
+    /// <summary>Deletes the record for good.</summary>
+    public void Delete(TwinRecord record)
+    {
+        _struck.Add(record.Index);
+        _deleted.Add(record.Index);
+        _list.Remove((record.ChangedAt.UtcTicks, record.Index));
+    }
+
+    /// <summary>The list does not show the record until <paramref name="back"/>, though it is there.</summary>
+    public void Hide(TwinRecord record, DateTimeOffset back)
+    {
+        _struck.Add(record.Index);
+        _absent.Add(record.Index, back);
+        _list.Remove((record.ChangedAt.UtcTicks, record.Index));
+    }
+
     /// <summary>Marks the record as struck; <c>false</c> when a hazard has struck it before.</summary>
     public bool Strike(TwinRecord record) => _struck.Add(record.Index);
 
@@ -87,6 +110,12 @@ internal sealed class TwinRecords
         {
             _late.Remove(index, out var late);
             Move(late.Shown, _records[index]);
+        }
+
+        foreach (var index in _absent.Where(entry => entry.Value <= now).Select(entry => entry.Key).ToList())
+        {
+            _absent.Remove(index);
+            Move(null, _records[index]);
         }
 
         return from >= to

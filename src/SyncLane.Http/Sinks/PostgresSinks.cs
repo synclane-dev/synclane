@@ -35,9 +35,14 @@ internal sealed partial class PostgresWriter : IRecordSink
     private readonly bool _createTable;
     private readonly TimeProvider _time;
     private readonly ILogger _logger;
-    private readonly string _upsert;
+    private readonly string _table;
+    private readonly GoneMarks? _marks;
     private readonly SemaphoreSlim _ready = new(1, 1);
     private volatile bool _isReady;
+
+    /// <summary>Whether the table has what marks need. Known once <see cref="_isReady"/> is set.</summary>
+    private bool _canMark;
+    private string _upsert = "";
 
     public PostgresWriter(PostgresSinkOptions options, NpgsqlDataSource source, string schema, bool createTable, TimeProvider time, ILogger logger)
     {
@@ -49,17 +54,8 @@ internal sealed partial class PostgresWriter : IRecordSink
         _logger = logger;
 
         // Both names were checked as plain identifiers when the recipe was registered.
-        var table = $"{schema}.{options.Table}";
-        _upsert =
-            $"""
-            INSERT INTO {table} AS t (owner, key, record, version, first_seen_at, changed_at)
-            SELECT @owner, u.key, u.record, u.version, @now, @now
-            FROM unnest(@keys, @records, @versions) AS u(key, record, version)
-            ON CONFLICT (owner, key) DO UPDATE
-            SET record = EXCLUDED.record, version = EXCLUDED.version, changed_at = EXCLUDED.changed_at
-            WHERE t.record IS DISTINCT FROM EXCLUDED.record
-              AND (t.version IS NULL OR EXCLUDED.version >= t.version)
-            """;
+        _table = $"{schema}.{options.Table}";
+        _marks = options.GoneAtMost is { } atMost ? new GoneMarks(_table, atMost) : null;
     }
 
     public async Task WriteAsync(RecordPage page, CancellationToken cancellationToken)
@@ -71,10 +67,14 @@ internal sealed partial class PostgresWriter : IRecordSink
             throw new JobAbandonedException(string.Join("; ", identified.Errors));
 
         var records = identified.Value!;
-        if (records.Count == 0)
+
+        // An empty last page still ends a reading of the whole list.
+        var reads = _marks is not null && page.OfWholeList;
+        if (records.Count == 0 && !reads)
             return;
 
         await EnsureTableAsync(page.Recipe, cancellationToken);
+        reads &= _canMark;
 
         var keys = new string[records.Count];
         var bodies = new string[records.Count];
@@ -86,13 +86,57 @@ internal sealed partial class PostgresWriter : IRecordSink
             versions[index] = records[index].Version;
         }
 
-        await using var command = _source.CreateCommand(_upsert);
-        command.Parameters.AddWithValue("owner", page.Job.Owner);
-        command.Parameters.AddWithValue("now", _time.GetUtcNow().ToUniversalTime());
-        command.Parameters.Add(new NpgsqlParameter("keys", NpgsqlDbType.Array | NpgsqlDbType.Text) { Value = keys });
-        command.Parameters.Add(new NpgsqlParameter("records", NpgsqlDbType.Array | NpgsqlDbType.Jsonb) { Value = bodies });
-        command.Parameters.Add(new NpgsqlParameter("versions", NpgsqlDbType.Array | NpgsqlDbType.Numeric) { Value = versions });
-        await command.ExecuteNonQueryAsync(cancellationToken);
+        // One round trip and one transaction: a page's keys are stored exactly when its records are.
+        var now = _time.GetUtcNow().ToUniversalTime();
+        await using var batch = _source.CreateBatch();
+        if (records.Count > 0)
+        {
+            batch.BatchCommands.Add(new NpgsqlBatchCommand(_upsert)
+            {
+                Parameters =
+                {
+                    new("owner", page.Job.Owner),
+                    new("now", now),
+                    new("keys", NpgsqlDbType.Array | NpgsqlDbType.Text) { Value = keys },
+                    new("records", NpgsqlDbType.Array | NpgsqlDbType.Jsonb) { Value = bodies },
+                    new("versions", NpgsqlDbType.Array | NpgsqlDbType.Numeric) { Value = versions }
+                }
+            });
+        }
+
+        if (!reads)
+        {
+            if (records.Count > 0)
+                await batch.ExecuteNonQueryAsync(cancellationToken);
+
+            return;
+        }
+
+        batch.BatchCommands.Add(_marks!.Record(page, keys));
+        if (page is { IsLast: true, ByPlace: false })
+            batch.BatchCommands.Add(_marks.Compare(page, now));
+
+        if (page.IsLast)
+            batch.BatchCommands.Add(_marks.Forget(page));
+
+        GoneVerdict? verdict = null;
+        await using (var reader = await batch.ExecuteReaderAsync(cancellationToken))
+        {
+            if (await reader.ReadAsync(cancellationToken))
+                verdict = new GoneVerdict(reader.GetInt64(0), reader.GetInt64(1), reader.GetBoolean(2), reader.GetInt64(3));
+
+            // Sequential: an error of a later statement shows only when its result is reached.
+            while (await reader.NextResultAsync(cancellationToken))
+            {
+            }
+        }
+
+        if (page is { IsLast: true, ByPlace: true })
+            LogPagedByPlace(page.Recipe, _schema, _options.Table);
+        else if (verdict is { Held: true } held)
+            LogTooManyMissing(page.Job.Id, page.Recipe, held.Missing, held.Live, _schema, _options.Table);
+        else if (verdict is { Marked: > 0 } found)
+            LogMarked(found.Marked, page.Recipe, _schema, _options.Table);
     }
 
     /// <summary>Creates the table on the first page, or checks it exists when <c>CreateSchema</c> is off. Once per process.</summary>
@@ -120,6 +164,10 @@ internal sealed partial class PostgresWriter : IRecordSink
                     throw new JobAbandonedException(HttpErrors.SinkTableMissing(_schema, _options.Table).ToString());
             }
 
+            if (_marks is not null)
+                await EnsureMarksAsync(cancellationToken);
+
+            _upsert = Upsert(_table, _canMark);
             LogReady(recipe, _schema, _options.Table, _options.Identity.Description, _options.Identity.Version ?? "none");
             _isReady = true;
         }
@@ -128,6 +176,59 @@ internal sealed partial class PostgresWriter : IRecordSink
             _ready.Release();
         }
     }
+
+    /// <summary>
+    /// Adds what marks need, unless it is there: adding a column locks the table for a moment, which must not happen at
+    /// every start. With <c>CreateSchema</c> off, records go on being written and only the marks wait for the migration.
+    /// </summary>
+    private async Task EnsureMarksAsync(CancellationToken cancellationToken)
+    {
+        await using var exists = _source.CreateCommand(
+            "SELECT to_regclass(@readings) IS NOT NULL AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass(@name) AND attname = 'missing_runs' AND NOT attisdropped)");
+        exists.Parameters.AddWithValue("name", _table);
+        exists.Parameters.AddWithValue("readings", _table + GoneMarks.Suffix);
+        _canMark = await exists.ExecuteScalarAsync(cancellationToken) is true;
+        if (_canMark)
+            return;
+
+        if (!_createTable)
+        {
+            LogMarksMissing(_schema, _options.Table);
+            return;
+        }
+
+        await using var add = _source.CreateCommand(PostgresSinkSchema.Script(_schema, _options.Table, markGone: true));
+        await add.ExecuteNonQueryAsync(cancellationToken);
+        _canMark = true;
+    }
+
+    private static string Upsert(string table, bool marks) =>
+        $"""
+        INSERT INTO {table} AS t (owner, key, record, version, first_seen_at, changed_at)
+        SELECT @owner, u.key, u.record, u.version, @now, @now
+        FROM unnest(@keys, @records, @versions) AS u(key, record, version)
+        ON CONFLICT (owner, key) DO UPDATE
+        {(marks ? GoneMarks.UpsertChange : UpsertChange)}
+        """;
+
+    private const string UpsertChange =
+        """
+        SET record = EXCLUDED.record, version = EXCLUDED.version, changed_at = EXCLUDED.changed_at
+        WHERE t.record IS DISTINCT FROM EXCLUDED.record
+          AND (t.version IS NULL OR EXCLUDED.version >= t.version)
+        """;
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "{Marked} records of {Schema}.{Table} were marked in gone_at: the list recipe {Recipe} reads no longer has them.")]
+    private partial void LogMarked(long marked, string recipe, string schema, string table);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Job {JobId} read the whole list of recipe {Recipe}, and {Missing} of the owner's {Live} records in {Schema}.{Table} were not in it. That is more than MarkGone believes, so none was marked as gone. If the API answered with a part of the list, nothing needs to be done: the next run looks again. If the records are really gone, raise MarkGone(atMost: ...).")]
+    private partial void LogTooManyMissing(long jobId, string recipe, long missing, long live, string schema, string table);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Recipe {Recipe} follows links or cursors that hold a page number or an offset, so a run can miss records that are still there, and MarkGone marks nothing in {Schema}.{Table}. Ask the API for cursors if it has them, or remove MarkGone.")]
+    private partial void LogPagedByPlace(string recipe, string schema, string table);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "{Schema}.{Table} lacks what MarkGone needs, and CreateSchema is off, so records are written and none is marked as gone. Run the SQL from PostgresSinkSchema.Script(\"{Schema}\", \"{Table}\", markGone: true) in your own migration, then restart.")]
+    private partial void LogMarksMissing(string schema, string table);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Records of recipe {Recipe} go to {Schema}.{Table}, keyed by {Key}, versioned by {Version}.")]
     private partial void LogReady(string recipe, string schema, string table, string key, string version);

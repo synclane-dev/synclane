@@ -69,6 +69,7 @@ public sealed class HttpRecipeHandler : IJobHandler
 
             budget = new Budget(_services.GetRequiredService<RateBudgets>(), rate.Budget, key.Value!, rate.Headers);
         }
+        var asked = _time.GetUtcNow();
         using var answer = await FetchAsync(recipe, job, pageRequest.Value, auth, budget, cancellationToken);
         if (answer is null)
             return new JobPage(paginator.NextAfterRefusal(cursor), 0);
@@ -91,7 +92,7 @@ public sealed class HttpRecipeHandler : IJobHandler
         if (!next.Succeeded)
             throw new JobAbandonedException(string.Join("; ", next.Errors));
 
-        var page = new RecordPage(job, recipe.Name, records.Value);
+        var page = new RecordPage(job, recipe.Name, records.Value) { AskedAt = asked, IsLast = next.Value is null, ByPlace = PagePlaces.Has(recipe.Recipe, cursor) };
         await WriteAsync(binding, page, cancellationToken);
 
         return new JobPage(next.Value, page.Count);

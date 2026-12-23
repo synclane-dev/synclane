@@ -297,6 +297,8 @@ builder.Services.AddSyncLaneHttp(http =>
 
 `WriteToPostgres` creates the table and upserts one row per owner and record. For the project's own tables, implement `IRecordSink` (one method, `WriteAsync(RecordPage page, ...)`), upsert there, and register it with `.WriteTo<OrderSink>()` instead.
 
+A record the API deletes stays in the table, and nothing fails. For a resource read as a full list (`Snapshot` in [step 5](#step-5-declare-the-queue)) that pages by a cursor or not at all, write `table => table.MarkGone()`: a record that three runs in a row did not find gets the time in `gone_at`, its row stays, and every query that wants only the records that are there adds `WHERE gone_at IS NULL`. It is refused at start-up where it could not be right ([Records the list no longer has](recipes.md#records-the-list-no-longer-has)). For a resource read by time range there is no such mark: use what the API offers, such as a status field or a webhook, and write down what the project does today about deleted records.
+
 **Done when** `synclane test Sync/Recipes/orders.jsonc` reads two pages and the application starts without a recipe error.
 
 ### Step 5. Declare the queue
@@ -319,7 +321,7 @@ builder.Services.AddSyncLane(builder.Configuration.GetSection("SyncLane"), lane 
 - A new queue's name starts with the application's name, so it cannot meet another application's on the schema. A queue that already runs keeps its name.
 - `Windowed`: history in slices back to `horizon`, newest first, then one job per `every` from where the data ends.
 - `overlap`: each recurring window starts this much before the last one ended. It catches records that appear late with an older date, so set it to at least the delay the API's documentation states (a recipe with `window.lateBy` logs a warning at start-up when it is shorter), and, when the API pages by number or offset, records that were skipped because others changed while the window was read: a record that leaves its place moves every later one up, and the next page starts a record late. For such an API, set `overlap` to at least `every`, so each record is read by two windows, even after a window that started late and so covered more than a period; a recipe that pages by number over windows with less logs a warning at start-up that says so. History needs no overlap: a recipe that sends `{{window.end}}` reads what is read only once from the last page to the first, which skips nothing. Set `"order": "forward"` in its `pagination` only in the cases [Pagination](recipes.md#pagination) names.
-- `Snapshot`: one job that reads everything, then one per `every`.
+- `Snapshot`: one job that reads everything, then one per `every`. Its table can mark what the list no longer has ([step 4b](#step-4b-a-recipe)).
 - `Handle`: never planned; runs only when enqueued.
 - Each job type is a handler ([step 4a](#step-4a-a-handler)) or a recipe ([step 4b](#step-4b-a-recipe)), never both. A recipe's job type is declared with `HttpRecipeHandler` and has the recipe's name: `.Windowed<HttpRecipeHandler>("orders", ...)` for `http.Recipe("orders", ...)`.
 - Types run in the order they are declared, within a priority.
@@ -618,6 +620,7 @@ The gates of [section 5](#5-prove-it), shorter: the project's tests pass unchang
 | An owner key that can change, such as a name | The owner's history loads again under the new key. | A stable id; the name goes in `JobOwner.Name`. |
 | An owner source whose filter leaves out an account that is still connected | Its data stands still and nothing fails. | `ListedAt` of `GetFreshnessAsync` says when the source last returned it ([step 10](#step-10-accounts-that-disconnect-or-leave)). |
 | Raising `Concurrency` because data gets later | When the API has become slow, it gets more requests at once and the cause stays. | First compare the time per page with last week's: `GetVolumeAsync` with `ByType` ([Watching it run](monitoring.md)). Raise `Concurrency` when pages take as long as before. |
+| Taking every row of a destination table for a record the API still has | Deleted records stay in the table and are counted, shown or billed. Nothing fails. | `MarkGone()` for a full list, and `WHERE gone_at IS NULL` in the queries ([step 4b](#step-4b-a-recipe)). |
 | Inserting records | A page that runs twice duplicates them. | Upsert by the record's id. |
 | `overlap` shorter than the delay the API's documentation states for changes to show up | A change that appears after its window was read is never read, unless it changes again. Nothing fails; the record stays old. | `overlap` at least the delay, and the delay in the recipe's `window.lateBy`. |
 | `overlap` shorter than `every` on an API that pages by number or offset | A record that changes while a window is read moves the later ones up, and one is skipped for good. Nothing fails. | `overlap` at least `every`. |
@@ -653,6 +656,7 @@ The gates of [section 5](#5-prove-it), shorter: the project's tests pass unchang
 - [ ] Owner keys are stable; owners that share a limit share a lane and a budget key.
 - [ ] Every write is an upsert; a page run twice changes nothing.
 - [ ] `overlap` covers the delay the API's documentation states for changes to show up, and the recipe says it in `window.lateBy`.
+- [ ] For every resource it is written down what happens to records the API deletes; full lists use `MarkGone()`, and their queries leave out rows with `gone_at`.
 - [ ] Every recipe passed `synclane rehearse` with the settings it is declared with.
 - [ ] Each handler returns after one page, uses the job's window and cursor, and throws the right exception for `429` and revoked access.
 - [ ] Budgets are declared in every process that calls the API.
@@ -947,7 +951,7 @@ SyncLane creates the table the first time a page arrives, in its own database an
 | `first_seen_at` | When the key first arrived. |
 | `changed_at` | When the record last changed. Writing the same record again does not touch the row. |
 
-Each page is one statement. A page is delivered at least once, since a worker that stops between the write and the cursor save writes it again, so the table is written so that a repeat changes nothing:
+Each page is one statement, or one transaction of a few with `MarkGone`. A page is delivered at least once, since a worker that stops between the write and the cursor save writes it again, so the table is written so that a repeat changes nothing:
 - duplicates within a page are removed first;
 - a row is rewritten only when its record changed;
 - with a version, an older copy never replaces a newer one.
@@ -957,12 +961,42 @@ Each page is one statement. A page is delivered at least once, since a worker th
 | `KeyedBy("$.id")`, or several paths | `$.id`, inferred | What identifies a record. Paths are written `$.name` or `$.parent.name`; several make a composite key. |
 | `KeyedByContent()` | | Keys a record by a hash of its content, written in one canonical form. For records that never change, such as events or ledger lines: a record that changes becomes a new row with each version. |
 | `VersionedBy("$.updated_at")` | none | A number, or an ISO 8601 time; times in different offsets compare as the same moment, never as text. Of two copies the higher version wins; a copy without a version never replaces one with. |
+| `MarkGone()` | off | Marks the records the API's list no longer has: [below](#records-the-list-no-longer-has). |
 | `Schema` | SyncLane's schema | A lower-case identifier. |
 | `ConnectionString` | SyncLane's database | Another database. |
 
 **When no key is named,** `$.id` is used, but only if every record of the page has one that is a string or a number and no two are equal. A guess that could merge two records is never made: otherwise the job stops with `SL5125`, naming the fields of the page that could serve.
 
 **With `CreateSchema` off,** SyncLane does not create the table: run `PostgresSinkSchema.Script(schema, table)` in your own migration. A missing table stops the job with `SL5127`.
+
+#### Records the list no longer has
+
+A list says what is there. It does not say what was deleted, so without more a deleted record stays in your table for good, and nothing fails. For a job type that reads the whole list on each run, a table can tell:
+
+```csharp
+// Declared as queue.Snapshot<HttpRecipeHandler>("products", every: TimeSpan.FromHours(6))
+http.Recipe("products", File.ReadAllText("recipes/products.json"))
+    .WriteToPostgres("shop_products", table => table.MarkGone());
+```
+
+**SyncLane never deletes a row.** It writes the time into `gone_at`, and what follows is yours: `WHERE gone_at IS NULL` gives the records that are there. A record that comes back loses the mark. No extra request is sent.
+
+A record is marked when three runs in a row read the list to its end without it, over at least an hour. So a deletion shows after three runs: with `every: 6 hours`, in 12 to 18 hours. One run is not enough, because a record that changes while the list is read can slip past the reader. In simulated years of hourly runs over 5,000 records, up to 14 records that were still there were missing twice in a row, and none three times.
+
+| What happens | What the table says |
+| --- | --- |
+| A run stops halfway and never ends | Nothing. Only a list read to its end counts. |
+| A run misses more than 20 records and more than 2% of the owner's, or the list is empty | Nothing, and a warning gives both numbers. An API that lost its data for an hour must not empty your table. |
+| You enqueue the job by hand, or call `SyncNowAsync` | Records that are back lose their mark; none gets one. |
+| The links or cursors turn out to hold a page number | Nothing, and a warning says so. |
+
+`MarkGone(atMost: 0.2)` believes a run that misses up to a fifth of the owner's records. Raise it for a list that large parts leave at once, such as open orders, or for one run after you deleted many records yourself. `1` believes every answer, an empty list too.
+
+**What it cannot know.** "Not in the list" is not always "deleted". A permission that was taken away, a filter in the recipe or a list that shows only the last 60 days look the same. That is why the column is called `gone_at`.
+
+**Where it is refused, with `SL5024` at start-up:** paging by `page` or `offset`, where records that move look gone; a recipe with a window, which never reads the whole list; `KeyedByContent()`; and a table that a second job type writes to.
+
+For this the table has two more columns, `missing_since` and `missing_runs`, which show the records in doubt, and there is a small table beside it, `shop_products_reading`, with the keys of the run under way. They are added to a table that has rows without rewriting it. With `CreateSchema` off, run `PostgresSinkSchema.Script(schema, table, markGone: true)`; until then records are written as before and a warning says that none is marked. When you remove `MarkGone`, nothing updates the marks any more, so drop the three columns too.
 
 ### HTTP
 
@@ -2057,7 +2091,7 @@ Recipes are checked when they are loaded, and every problem is reported at once.
 | `SL5021` | Configuration | A recipe has `auth.type` `signed` and names a signer that is not registered. | Add `http.Signer<TSigner>("name")` with a class that implements `IRequestSigner`, or correct `auth.signer`. |
 | `SL5022` | Validation | The recipe's `rate` cannot work as written: `budget` is not a valid name, or `key` is malformed or uses a placeholder other than `{{owner.key}}`. | Change the field as the message says; see [Rate budgets](recipes.md#rate-budgets). |
 | `SL5023` | Configuration | A recipe draws from a budget that is not declared. Found at start-up. | Add `lane.AddBudget("name", ...)` in `AddSyncLane`, or correct `rate.budget`. |
-| `SL5024` | Configuration | A Postgres destination's setting cannot work: the table or schema is not a lower-case identifier, the connection string is empty, or a key or version path is not written as `$.name`. | Correct the setting in `WriteToPostgres`. |
+| `SL5024` | Configuration | A Postgres destination's setting cannot work: the table or schema is not a lower-case identifier, the connection string is empty, a key or version path is not written as `$.name`, or `MarkGone` could not be right: the recipe pages by number or offset or has a window, records are keyed by content, or another job type writes to the table. | Correct the setting in `WriteToPostgres`; the message says which and why. |
 | `SL5025` | Validation | The recipe's `window` cannot work as written: `lateBy` is negative or more than a day. The message names the field. | Write the seconds a change can take to appear in the API's list, from its documentation; see [Changes that show up late](recipes.md#changes-that-show-up-late). |
 | `SL5101` | Configuration | The recipe uses `{{window.start}}` or `{{window.end}}`, and the job has no window. | Declare the job type with `Windowed`, or remove the window placeholders. |
 | `SL5102` | Validation | A header would contain a line break once its placeholders were filled, usually from an owner key. The request is not sent. | Remove line breaks from the owner key. |
@@ -2363,6 +2397,7 @@ That is the whole integration. The table is created at start-up, the planner run
 | Everything about an account gone for good | `syncLane.ForgetOwnerAsync(queue, owner)` |
 | One failed job tried again, from where it stopped | `monitor.RequeueJobAsync(id)`; every job with one error code: `RequeueByCodeAsync` |
 | A window fetched again from its first page | `monitor.RestartJobAsync(id)` |
+| To know which records the API deleted | `WriteToPostgres("shop_products", table => table.MarkGone())` on a `Snapshot` type: their rows stay, with the time in `gone_at` ([how it decides](docs/recipes.md#records-the-list-no-longer-has)) |
 | One job never to run, so the jobs behind it go on | `monitor.SkipJobAsync(id, reason)` |
 | An API called more gently for a while | `monitor.LimitBudgetAsync(budget, key, limit, per, reason, until: ...)` |
 | An application's syncing stopped or started, without a deploy | `monitor.SetSwitchAsync(application, role, runWorkers, runPlanner, reason)`: kept in the database, read by every instance when it starts |

@@ -21,5 +21,14 @@ internal enum Trouble
     /// <summary>What a process or the API goes through and what a retry is for: deaths, deploys, outages, failed and refused requests.</summary>
     Interruptions = 8,
 
+    /// <summary>The API deletes records of a list that is read whole. Not in <see cref="All"/>: only a table that marks what is gone can be right after it.</summary>
+    Deletions = 16,
+
+    /// <summary>A list that is read whole comes incomplete, with a 200: empty, only its first page, or without its last few records. Not in <see cref="All"/>, as above.</summary>
+    ShortLists = 32,
+
+    /// <summary>A record is missing from a list for two runs and comes back. Not in <see cref="All"/>, as above.</summary>
+    Absences = 64,
+
     All = MovedPages | LateChanges | StalePages | Interruptions
 }

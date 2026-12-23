@@ -25,6 +25,8 @@ internal sealed class RecordKeySettings
 
     public void VersionedBy(string path) => _version = path;
 
+    public bool ByContent => _content;
+
     public void Validate(string type, List<SyncError> errors)
     {
         var before = errors.Count;
