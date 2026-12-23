@@ -104,6 +104,16 @@ public sealed class CommandTests : IDisposable
         Assert.NotEqual("mine", File.ReadAllText(Path.Combine(_folder.FullName, "orders.jsonc")));
     }
 
+    [Fact]
+    public async Task Init_creates_the_folder_of_the_file_it_writes()
+    {
+        var exit = await Run(new ShopApi(), null, "init", "--out", "recipes/shop/orders.jsonc", "curl", Curl);
+
+        Assert.Equal(0, exit);
+        Assert.True(File.Exists(Path.Combine(_folder.FullName, "recipes", "shop", "orders.jsonc")));
+        Assert.Contains("Next: synclane test recipes/shop/orders.jsonc", _out.ToString());
+    }
+
     /// <summary>The second page holds the first one's last record on purpose, and here nothing else.</summary>
     [Fact]
     public async Task Pages_by_change_time_that_share_their_last_record_are_not_called_a_repeated_page()

@@ -14,7 +14,7 @@ internal static class InitCommand
     {
         var output = new Option<string?>("--out", "-o")
         {
-            Description = "The file to write. By default, the name of the resource with .jsonc, in the current folder."
+            Description = "The file to write. By default, the name of the resource with .jsonc, in the current folder. A folder that does not exist is created."
         };
         var force = new Option<bool>("--force") { Description = "Replace the file if it exists." };
         var curl = new Argument<string[]>("curl")
@@ -62,6 +62,7 @@ internal static class InitCommand
             return (host.Fail(probed.Errors), null);
 
         var recipe = probed.Value!;
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         await File.WriteAllTextAsync(path, RecipeText.Write(recipe.Recipe, recipe.Comments, recipe.Notes), cancellationToken);
 
         var console = host.Out;

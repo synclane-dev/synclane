@@ -729,7 +729,7 @@ Each field it inferred has a comment above it saying why. Notes at the top say w
 
 The token in the curl is used for that one request and is written nowhere: the recipe's `auth` names a credential instead. To keep the token out of your shell history, pipe the curl in: `pbpaste | synclane init` on macOS, `Get-Clipboard | synclane init` in PowerShell.
 
-`init` never replaces a file unless you pass `--force`; `--out` names another file. A URL that redirects is refused, because recipes do not follow redirects; the message says what to use instead.
+`init` never replaces a file unless you pass `--force`; `--out` names another file, such as `recipes/orders.jsonc`, and creates its folder if needed. A URL that redirects is refused, because recipes do not follow redirects; the message says what to use instead.
 
 Then run the recipe for two pages, without a database:
 
