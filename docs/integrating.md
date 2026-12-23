@@ -10,6 +10,7 @@ The order is fixed: write down what the project does today, answer the questions
 - **Write no comments in the code.** Names and small methods say what the code does; the reasons go in the pull request. The one exception is a comment the project's own rules require, such as XML documentation on public members. `synclane init` writes a comment beside every guess in a recipe draft: confirm each guess with the user, then remove its comment.
 - **Keep what the project does.** The integration changes when and how the work runs, not what is fetched, how it is mapped, or what the business rules decide. Write down today's behaviour first ([section 1](#1-what-the-project-does-today)) and prove at the end that the data is the same ([section 5](#5-prove-it)). Speed may improve; results may not change.
 - **Leave the existing tests alone.** Every test that passed before passes after, unchanged. Never edit, skip or delete a test to make it pass: a test that fails means the behaviour changed.
+- **If the project syncs nothing yet and needs one API's records in a table,** follow [the short way](#the-short-way-one-recipe-in-a-project-that-syncs-nothing-yet) and leave the rest.
 - **If the project already uses SyncLane, start at [section 7](#7-upgrading-an-existing-integration).** The steps of section 4 are for a project without it; applied to a running integration, some of them would reload its history or set its web instances to work.
 - **Ask before you write code.** Work through [the questions](#2-questions-to-answer-first) with the user. Where the user does not know, take the default in the table and say that you did.
 - **Use only what is documented.** The calls, settings and types on this page and the pages it links to. If something seems to be missing, say so; do not invent an overload or a setting.
@@ -17,6 +18,88 @@ The order is fixed: write down what the project does today, answer the questions
 - **Never put a credential anywhere you write.** Not in code, a recipe, `appsettings.json`, a test, a curl you suggest or a reply. Credentials come from the project's own storage through an `ICredentialStore`, or from an environment variable while testing.
 - **Finish each step before the next.** Each step ends with "Done when"; check it, and report what you saw.
 - **Stop and ask** when a step's check fails twice, when the project's database is not PostgreSQL 14 or later, or when the target framework is below .NET 10.
+
+## The short way: one recipe in a project that syncs nothing yet
+
+For a project without sync work of its own that needs one API's records in a table, this section is the whole integration. The rest of the page is for more than that: sync work that moves here, business rules on the way ([D1](#d1-handler-or-recipe)), accounts kept in a table ([step 3](#step-3-the-owner-source)), a web and a worker process ([D2](#d2-which-process-does-what)).
+
+1. **Read the project's own rules,** and see where it keeps its connection string and its secrets. The database must be PostgreSQL 14 or later, the target framework .NET 10 or later.
+2. **Settle four things** with the user, or take the default and say so: how far back (`horizon`, a year), how fresh (`every`, 15 minutes), where the API's key is kept (the project's secret store or an environment variable), and what the table is called.
+3. **Have a recipe that passed** `synclane test` and then `synclane rehearse` with the `every`, `overlap` and `slice` you are about to write. It names the budget that keeps it to the API's limit, which a draft of `synclane init` may lack: `"rate": { "budget": "helpdesk" }`. Keep it in `Sync/Recipes`, and copy it to the output:
+
+   ```xml
+   <ItemGroup>
+     <None Update="Sync/Recipes/*.jsonc" CopyToOutputDirectory="PreserveNewest" />
+   </ItemGroup>
+   ```
+
+4. **Add the packages** `SyncLane` and `SyncLane.Http`. The code below uses the namespaces of the same names.
+5. **Say who the data belongs to.** One account of your own is one owner with a fixed key. The key never changes: a new one loads the history again.
+
+   ```csharp
+   public sealed class HelpdeskAccount : IOwnerSource
+   {
+       public Task<IReadOnlyList<JobOwner>> GetOwnersAsync(string queue, CancellationToken cancellationToken) =>
+           Task.FromResult<IReadOnlyList<JobOwner>>([new JobOwner("helpdesk")]);
+   }
+   ```
+
+6. **Give the recipe its key,** when it has `auth`. For a public API leave this class and its registration out. `SaveRefreshTokenAsync` is called only for OAuth 2.0 with a refresh token, and must then store it ([step 4b](#step-4b-a-recipe)).
+
+   ```csharp
+   public sealed class HelpdeskCredentials(IConfiguration configuration) : ICredentialStore
+   {
+       public ValueTask<Credential?> GetAsync(CredentialKey key, CancellationToken cancellationToken) =>
+           ValueTask.FromResult(configuration["Helpdesk:Token"] is { Length: > 0 } token ? new Credential { Token = token } : null);
+
+       public ValueTask SaveRefreshTokenAsync(CredentialKey key, string refreshToken, CancellationToken cancellationToken) =>
+           ValueTask.CompletedTask;
+   }
+   ```
+
+7. **Register it in one place.** The recipe's name in `http.Recipe` is the job type's name in the queue, and the budget's name is the one in the recipe's `rate`. The table is created by the first page, in the schema `synclane` unless `table.Schema` names another.
+
+   ```csharp
+   public static class HelpdeskSync
+   {
+       public static IServiceCollection AddHelpdeskSync(this IServiceCollection services, IConfiguration configuration)
+       {
+           services.AddSyncLane(configuration.GetSection("SyncLane"), lane =>
+           {
+               lane.ConnectionString = configuration.GetConnectionString("Default")!;
+               lane.AddBudget("helpdesk", limit: 2, per: TimeSpan.FromSeconds(1));
+               lane.AddQueue("support.helpdesk", queue => queue
+                   .Owners<HelpdeskAccount>()
+                   .Windowed<HttpRecipeHandler>("tickets", horizon: TimeSpan.FromDays(365), slice: TimeSpan.FromDays(30),
+                       every: TimeSpan.FromMinutes(15), overlap: TimeSpan.FromMinutes(15), verify: true));
+           });
+
+           services.AddSyncLaneHttp(http =>
+           {
+               http.Credentials<HelpdeskCredentials>();
+               http.Recipe("tickets", File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Sync/Recipes/tickets.jsonc")))
+                   .WriteToPostgres("tickets", table => table.KeyedBy("$.id").VersionedBy("$.updated_at"));
+           });
+
+           return services;
+       }
+   }
+   ```
+
+   `Program.cs` gets one line, `builder.Services.AddHelpdeskSync(builder.Configuration);`, and `appsettings.json` the application's own name, `"SyncLane": { "Application": "support" }`, with which the queue's name starts.
+
+   - `slice` is what one job reads of the history: long enough that a slice holds records, short enough that it takes minutes at the API's rate.
+   - `overlap` is at least `every` when the API pages by number or offset, and at least the delay its documentation states.
+   - `verify: true` reads finished days, and slowly the whole history, once more for what the first reading missed. Only a recipe that sends `{{window.end}}` can say what it found and have its history read again. What it costs: [step 5](#step-5-declare-the-queue).
+
+8. **Run it and look.** Each row holds the API's record as `jsonb` in `record`, beside `owner`, `key` and `changed_at`; a field is `record->>'subject'`. The history is loaded when no `initial` job is left to complete, and the count is the API's own, where it gives one:
+
+   ```sql
+   SELECT mode, status, count(*) FROM synclane.jobs GROUP BY mode, status;
+   SELECT count(*) FROM synclane.tickets;
+   ```
+
+**Done when** the counts agree, no job is `failed`, `deferred` or `abandoned`, and a `recurring` job completed after the first one. Tell the user what you built, the defaults you took, that data stays fresh only while the application runs, and that records the API deletes stay in the table. Before production, go through [the checklist](#checklist).
 
 ## 1. What the project does today
 

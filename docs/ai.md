@@ -75,6 +75,7 @@ The tools read and write recipes only in the folder the assistant starts the ser
 | `synclane_check` | Reads a recipe file and names every problem with how to fix it. | No |
 | `synclane_test` | `synclane test`: runs the recipe for two pages without a database and reports the records' fields, whether the key is unique and whether paging works. It asks up to six more times with a narrower window or another page, and [says what the recipe gets wrong](recipes.md#starting-from-a-curl) though it reads: a filter that goes by creation, an end the API ignores, pages shorter than the recipe says. A recipe that uses the owner's values (`{{owner.region}}`) takes them in `values`. | Yes, to the recipe's URL |
 | `synclane_rehearse` | `synclane rehearse`: runs the recipe through a year's worth of faults and says whether a record was lost, why, and what keeps it. | Only to the PostgreSQL you name |
+| `synclane_integration_guide` | How to add the recipe to your application, from [the integration guide](integrating.md): first the assistant's rules, the usual case in full and the names of the other parts, then the parts it asks for. | No |
 | `synclane_explain_error` | What a code such as `SL5106` means and how to fix it. | No |
 
 The tools run the same code as the commands, so they return what the commands print and nothing more: field names, counts and comments, never a record, a cursor, a URL's key or a credential. Most assistants ask you before they call a tool that reaches the network.
@@ -91,7 +92,7 @@ What the assistant does, and what you see:
 2. **Drafts the recipe** with `synclane_init`. It sends your curl once and writes `recipes/gitlab-issues.jsonc`, with a comment beside every guess. From GitLab's documentation the assistant adds what a curl cannot show: `updated_before`, so that a window has an end, and the order, `order_by=updated_at` and `sort=asc`.
 3. **Tests it** with `synclane_test`: two pages of 100 records, `$.id` is unique, and the API goes by `$.updated_at`.
 4. **Rehearses it** with `synclane_rehearse` and the settings the job type will have, until it says `PASSED`.
-5. **Adds the packages** `SyncLane` and `SyncLane.Http`, **and registers the recipe** in `Program.cs`:
+5. **Reads how to add it to your project** with `synclane_integration_guide`, adds the packages `SyncLane` and `SyncLane.Http`, and registers the recipe where your project's own rules put such code, here in `Program.cs`:
 
    ```csharp
    builder.Services.AddSyncLane(lane =>
