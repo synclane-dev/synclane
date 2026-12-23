@@ -121,6 +121,9 @@ internal sealed partial class Twin
     /// <summary>When the API has lost sight of its data: every list is empty, with a 200.</summary>
     public List<(DateTimeOffset From, DateTimeOffset To)> Blind { get; } = [];
 
+    /// <summary>Until when the API answers with an empty list for a window that ends no later than a moment.</summary>
+    public (DateTimeOffset Until, DateTimeOffset WindowsTo)? BlindToHistory { get; set; }
+
     /// <summary>When the API allows less than it says.</summary>
     public List<(DateTimeOffset From, DateTimeOffset To)> Lowered { get; } = [];
 
@@ -253,7 +256,7 @@ internal sealed partial class Twin
         else if (_short == Shortness.LastRecords && records.Count is > ShortBy and <= LargestPage)
             records.RemoveRange(records.Count - ShortBy, ShortBy);
 
-        if (records.Count > 0 && Blind.Exists(spell => spell.From <= now && now < spell.To))
+        if (records.Count > 0 && (Blind.Exists(spell => spell.From <= now && now < spell.To) || BlindToHistory is { } history && now < history.Until && to <= history.WindowsTo))
         {
             records.Clear();
             _shortLists++;

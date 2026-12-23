@@ -97,7 +97,9 @@ public sealed class QueueOptions
     /// Look again once a day at what changed since the last look, and store it. This finds what the first reading
     /// missed, such as records an API left out of its answer for a while, or changes that showed up later than
     /// <paramref name="overlap"/> covers. It costs about one request per page of records changed that day, at least one,
-    /// so never more than the type asks for already. Not for ordered queues, where a long look would hold up its lane.
+    /// so never more than the type asks for already. The whole history is read again too, slowly, for what the first load
+    /// missed: a job at a time, with rests that keep it to at most a fifth of the requests of the regular windows. Not for
+    /// ordered queues, where a long look would hold up its lane.
     /// </param>
     public QueueOptions Windowed<THandler>(
         string type, TimeSpan horizon, TimeSpan slice, TimeSpan? every = null, TimeSpan overlap = default, TimeSpan offset = default,

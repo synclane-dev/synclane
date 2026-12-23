@@ -19,13 +19,16 @@ internal static class DedupKeys
 
     public static bool IsRecurringPart(string? key) => key is not null && key.StartsWith("recurring:", StringComparison.Ordinal) && key.Contains('/');
 
-    public static string Loaded(DateTimeOffset start, DateTimeOffset end) => $"loaded:{Format(start)}/{Format(end)}";
+    /// <summary>What the window of history that was loaded elsewhere starts its key with.</summary>
+    public const string LoadedPrefix = "loaded:";
+
+    public static string Loaded(DateTimeOffset start, DateTimeOffset end) => $"{LoadedPrefix}{Format(start)}/{Format(end)}";
 
     /// <summary>What every job made by a sync-now starts with; the rest only keeps it unique.</summary>
     public const string SyncNowPrefix = "sync-now:";
 
     public static string SyncNow(Guid id) => $"{SyncNowPrefix}{id:N}";
 
-    private static string Format(DateTimeOffset moment) =>
+    public static string Format(DateTimeOffset moment) =>
         moment.UtcDateTime.ToString(TimestampFormat, CultureInfo.InvariantCulture);
 }

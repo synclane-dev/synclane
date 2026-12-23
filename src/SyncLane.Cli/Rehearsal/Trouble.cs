@@ -30,5 +30,8 @@ internal enum Trouble
     /// <summary>A record is missing from a list for two runs and comes back. Not in <see cref="All"/>, as above.</summary>
     Absences = 64,
 
+    /// <summary>Most of history is empty, with a 200, while it loads. Not in <see cref="All"/>: only a type that reads its history again can be right after it.</summary>
+    ShortHistory = 128,
+
     All = MovedPages | LateChanges | StalePages | Interruptions
 }
