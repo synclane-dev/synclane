@@ -322,11 +322,13 @@ public sealed class RehearsalTests : IDisposable
     }
 
     [PostgresFact]
-    public async Task A_table_that_does_not_mark_what_is_gone_keeps_every_deleted_record()
+    public async Task A_table_that_does_not_mark_what_is_gone_keeps_the_deleted_records_it_has_read()
     {
         var end = await LiveJsonAsync(Without(Json(Paging("cursor")), "since", "until"), Whole(), Trouble.All | Vanishing);
 
-        Assert.True(end.Hazards.Deletions > 10 && end.Extra == end.Hazards.Deletions, $"{end}");
+        // A record made and deleted between two readings was on no page, so the table never had it. Whether the world has
+        // one depends on the engine's timing.
+        Assert.True(end.Extra > 10 && end.Extra <= end.Hazards.Deletions, $"{end}");
         Assert.True(end is { Lost: 0, Old: 0 }, $"{end}");
     }
 
