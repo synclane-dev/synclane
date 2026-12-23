@@ -315,15 +315,19 @@ internal sealed class JobStore(NpgsqlDataSource dataSource, JobSql sql) : IAsync
     public async Task<Hold> CheckpointLookAsync(
         Job lease, string? cursor, JobPage page, DateTimeOffset now, DateTimeOffset leaseExpiresAt, CancellationToken cancellationToken)
     {
-        var asked = SecondLook.IsAsked(lease.DedupKey!);
-        await using var command = Held(asked ? sql.CheckpointAskedLook : sql.CheckpointLook, lease, now);
+        var key = lease.DedupKey!;
+        var asked = SecondLook.IsAsked(key);
+        var scan = HistoryScan.IsKey(key);
+        await using var command = Held(asked ? sql.CheckpointAskedLook : scan ? sql.CheckpointScan : sql.CheckpointLook, lease, now);
         command.Parameters.Add(Text("cursor", cursor));
         command.Parameters.AddWithValue("processed", page.Processed);
         command.Parameters.AddWithValue("lease_expires_at", leaseExpiresAt.ToUniversalTime());
         if (asked)
-            command.Parameters.AddWithValue("asked_at", SecondLook.AskedAt(lease.DedupKey!));
+            command.Parameters.AddWithValue("asked_at", SecondLook.AskedAt(key));
+        else if (scan)
+            command.Parameters.AddWithValue("scan_at", HistoryScan.BeganAt(key));
         else
-            command.Parameters.AddWithValue("day", SecondLook.DayOf(lease.DedupKey!));
+            command.Parameters.AddWithValue("day", SecondLook.DayOf(key));
         command.Parameters.Add(new NpgsqlParameter("missing", NpgsqlDbType.Bigint) { Value = Found(page.Missing) });
         command.Parameters.Add(new NpgsqlParameter("outdated", NpgsqlDbType.Bigint) { Value = Found(page.Outdated) });
         return HoldOf(await command.ExecuteScalarAsync(cancellationToken));
@@ -381,13 +385,17 @@ internal sealed class JobStore(NpgsqlDataSource dataSource, JobSql sql) : IAsync
     public async Task<LookFound?> CompleteLookAsync(
         Job lease, DateTimeOffset now, CancellationToken cancellationToken, PagesRun pages = default)
     {
-        var asked = SecondLook.IsAsked(lease.DedupKey!);
-        await using var command = Held(asked ? sql.CompleteAskedLook : sql.CompleteLook, lease, now);
+        var key = lease.DedupKey!;
+        var asked = SecondLook.IsAsked(key);
+        var scan = HistoryScan.IsKey(key);
+        await using var command = Held(asked ? sql.CompleteAskedLook : scan ? sql.CompleteScan : sql.CompleteLook, lease, now);
         AddPages(command, pages);
         if (asked)
-            command.Parameters.AddWithValue("asked_at", SecondLook.AskedAt(lease.DedupKey!));
+            command.Parameters.AddWithValue("asked_at", SecondLook.AskedAt(key));
         else
             command.Parameters.AddWithValue("few", SecondLook.FewRecords);
+        if (scan)
+            command.Parameters.AddWithValue("scan_at", HistoryScan.BeganAt(key));
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         await reader.ReadAsync(cancellationToken);
         return reader.GetInt32(0) == 0
@@ -536,6 +544,12 @@ internal sealed class JobStore(NpgsqlDataSource dataSource, JobSql sql) : IAsync
                     {
                         Ask = Moment(reader, 21) is { } askedAt
                             ? new LookAsk(askedAt, Moment(reader, 22)!.Value, reader.IsDBNull(23) ? null : reader.GetString(23))
+                            : null,
+                        Counts = reader.IsDBNull(24) ? null : reader.GetBoolean(24),
+                        Scan = Moment(reader, 25) is { } began
+                            ? new ScanState(
+                                began, Moment(reader, 26)!.Value, Moment(reader, 27)!.Value,
+                                reader.IsDBNull(28) ? null : reader.GetTimeSpan(28), reader.GetInt64(29), reader.GetBoolean(30), reader.GetBoolean(31))
                             : null
                     }
                     : null
@@ -554,6 +568,43 @@ internal sealed class JobStore(NpgsqlDataSource dataSource, JobSql sql) : IAsync
         command.Parameters.Add(Texts("owners", looks.Select(look => look.Owner)));
         command.Parameters.Add(Texts("types", looks.Select(look => look.Type)));
         await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public async Task BeginScansAsync(string queue, IReadOnlyList<ScanStart> scans, CancellationToken cancellationToken)
+    {
+        await using var command = dataSource.CreateCommand(sql.BeginScans);
+        command.Parameters.AddWithValue("queue", queue);
+        command.Parameters.Add(Texts("owners", scans.Select(scan => scan.Owner)));
+        command.Parameters.Add(Texts("types", scans.Select(scan => scan.Type)));
+        command.Parameters.Add(Moments("before", scans.Select(scan => scan.Before)));
+        command.Parameters.Add(Moments("at", scans.Select(scan => (DateTimeOffset?)scan.At)));
+        command.Parameters.Add(Moments("from", scans.Select(scan => (DateTimeOffset?)scan.From)));
+        command.Parameters.Add(Moments("to", scans.Select(scan => (DateTimeOffset?)scan.To)));
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    /// <summary>The windows marked as loaded elsewhere, oldest first, of those of the owners and types that have any.</summary>
+    public async Task<Dictionary<CoverageKey, List<JobWindow>>> GetLoadedAsync(
+        string queue, IReadOnlyList<CoverageKey> keys, CancellationToken cancellationToken)
+    {
+        await using var command = dataSource.CreateCommand(sql.Loaded);
+        command.Parameters.AddWithValue("queue", queue);
+        command.Parameters.Add(Texts("owners", keys.Select(key => key.Owner)));
+        command.Parameters.Add(Texts("types", keys.Select(key => key.Type)));
+
+        var loaded = new Dictionary<CoverageKey, List<JobWindow>>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+
+        // Sequential: reading rows of one data reader.
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var key = new CoverageKey(reader.GetString(0), reader.GetString(1));
+            if (!loaded.TryGetValue(key, out var windows))
+                loaded[key] = windows = [];
+            windows.Add(new JobWindow(Moment(reader, 2)!.Value, Moment(reader, 3)!.Value));
+        }
+
+        return loaded;
     }
 
     public async Task MarkAskedAsync(string queue, IReadOnlyList<AskedPlan> looks, CancellationToken cancellationToken)

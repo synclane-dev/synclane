@@ -38,6 +38,9 @@ internal sealed class JobSql
     /// <summary>Whether the job aliased <paramref name="job"/> belongs to a look somebody asked for.</summary>
     public static string IsAskedLook(string job) => $"starts_with(coalesce({job}.dedup_key, ''), '{Planning.SecondLook.AskedPrefix}')";
 
+    /// <summary>Whether the job aliased <paramref name="job"/> belongs to a scan of the history.</summary>
+    private static string IsScan(string job) => $"starts_with(coalesce({job}.dedup_key, ''), '{Planning.HistoryScan.KeyPrefix}')";
+
     public const string Outstanding = "('pending', 'running', 'failed', 'deferred')";
 
     private static readonly string[] ColumnNames =
@@ -389,11 +392,15 @@ internal sealed class JobSql
             SELECT paused FROM kept
             """;
 
+        // An empty page says nothing about whether the handler can tell what the destination lacks.
+        const string counts = "CASE WHEN @processed > 0 THEN @missing IS NOT NULL ELSE v.counts END";
+
         // The first page of a day's look starts its counts and its way again.
         CheckpointLook = CheckpointLookStatement(
             $"""
             UPDATE {looks} AS v
                 SET day = @day,
+                    counts = {counts},
                     looked_to = CASE WHEN v.day = @day THEN v.looked_to ELSE k.window_start END,
                     looked_at = @now,
                     records = CASE WHEN v.day = @day THEN v.records ELSE 0 END + @processed,
@@ -408,11 +415,25 @@ internal sealed class JobSql
         CheckpointAskedLook = CheckpointLookStatement(
             $"""
             UPDATE {looks} AS v
-                SET asked_records = v.asked_records + @processed,
+                SET counts = {counts},
+                    asked_records = v.asked_records + @processed,
                     asked_missing = v.asked_missing + @missing,
                     asked_outdated = v.asked_outdated + @outdated
                 FROM kept AS k
                 WHERE v.queue = k.queue AND v.owner = k.owner AND v.type = k.type AND v.asked_at = @asked_at
+            """);
+
+        // A page of a scan is counted, since the scan rests for each.
+        CheckpointScan = CheckpointLookStatement(
+            $"""
+            UPDATE {looks} AS v
+                SET counts = {counts},
+                    scan_pages = v.scan_pages + 1,
+                    scan_records = v.scan_records + @processed,
+                    scan_missing = v.scan_missing + @missing,
+                    scan_outdated = v.scan_outdated + @outdated
+                FROM kept AS k
+                WHERE v.queue = k.queue AND v.owner = k.owner AND v.type = k.type AND v.scan_at = @scan_at
             """);
 
         // The first page a job saves after a failed attempt shows the API answers again, so the jobs of its queue that
@@ -543,6 +564,44 @@ internal sealed class JobSql
                    CASE WHEN n.asked_done >= n.asked_jobs THEN n.asked_to END
             FROM (SELECT 1) AS one LEFT JOIN noted AS n ON true
             """);
+
+        // A job of a scan says how far it has read and how long the next one may be. Like a look that was asked for, it is
+        // not counted per day: what history missed says nothing about the overlap.
+        CompleteScan = CompleteStatement(
+            $"""
+            noted AS (
+                UPDATE {looks} AS v
+                SET scanned_to = GREATEST(v.scanned_to, d.window_end),
+                    scan_step = (d.window_end - d.window_start) * LEAST({Planning.HistoryScan.MostGrowth}, @few::float8 / GREATEST(d.processed_count, 1))
+                FROM done AS d
+                WHERE v.queue = d.queue AND v.owner = d.owner AND v.type = d.type AND v.scan_at = @scan_at
+                RETURNING v.scan_to, v.scanned_to, v.scan_records, v.scan_missing, v.scan_outdated
+            )
+            """,
+            """
+            SELECT (SELECT count(*)::int FROM done), n.scan_records, n.scan_missing, n.scan_outdated,
+                   CASE WHEN n.scanned_to >= n.scan_to THEN n.scan_to END
+            FROM (SELECT 1) AS one LEFT JOIN noted AS n ON true
+            """);
+
+        BeginScans =
+            $"""
+            UPDATE {looks} AS v
+            SET scan_at = b.at, scan_to = b.to_, scanned_to = b.from_, scan_step = NULL,
+                scan_pages = 0, scan_records = 0, scan_missing = 0, scan_outdated = 0
+            FROM unnest(@owners, @types, @before, @at, @from, @to) AS b(owner, type, before, at, from_, to_)
+            WHERE v.queue = @queue AND v.owner = b.owner AND v.type = b.type AND v.scan_at IS NOT DISTINCT FROM b.before
+            """;
+
+        // Served by jobs_dedup, one owner and type at a time.
+        Loaded =
+            $"""
+            SELECT t.owner, t.type, j.window_start, j.window_end
+            FROM unnest(@owners, @types) AS t(owner, type)
+            JOIN {table} AS j ON j.queue = @queue AND j.owner = t.owner AND j.type = t.type
+            WHERE j.mode = 'initial' AND starts_with(j.dedup_key, '{Planning.DedupKeys.LoadedPrefix}')
+            ORDER BY t.owner, t.type, j.window_start
+            """;
 
         MarkAsked =
             $"""
@@ -701,7 +760,15 @@ internal sealed class JobSql
                    o.open_history_to,
                    CASE WHEN v.asked_to IS NULL THEN v.asked_at END,
                    v.asked_from,
-                   v.asked_by
+                   v.asked_by,
+                   v.counts,
+                   v.scan_at,
+                   v.scan_to,
+                   v.scanned_to,
+                   v.scan_step,
+                   v.scan_pages,
+                   coalesce(o.scanning, false),
+                   coalesce(o.scan_given_up, false)
             FROM {coverage} AS c
             LEFT JOIN {looks} AS v ON v.queue = c.queue AND v.owner = c.owner AND v.type = c.type
             LEFT JOIN LATERAL (
@@ -710,8 +777,10 @@ internal sealed class JobSql
                        min(j.window_start) FILTER (WHERE j.mode = 'recurring' AND j.status = 'abandoned') AS abandoned_from,
                        array_agg(j.id) FILTER (WHERE j.mode = 'recurring' AND j.status = 'abandoned') AS abandoned,
                        min(j.window_start) FILTER (WHERE j.mode = 'recurring') AS open_recurring_from,
-                       bool_or(j.mode = 'manual' AND j.status IN {Outstanding}) AS looking,
-                       bool_or(j.mode = 'manual' AND j.status = 'abandoned') AS look_given_up,
+                       bool_or(j.mode = 'manual' AND NOT {IsScan("j")} AND j.status IN {Outstanding}) AS looking,
+                       bool_or(j.mode = 'manual' AND NOT {IsScan("j")} AND j.status = 'abandoned') AS look_given_up,
+                       bool_or(j.mode = 'manual' AND {IsScan("j")} AND j.status IN {Outstanding}) AS scanning,
+                       bool_or(j.mode = 'manual' AND {IsScan("j")} AND j.status = 'abandoned') AS scan_given_up,
                        max(j.window_end) FILTER (WHERE j.mode = 'initial' AND j.status IN {Outstanding}) AS open_history_to
                 FROM {table} AS j
                 WHERE j.queue = c.queue AND j.owner = c.owner AND j.type = c.type
@@ -896,6 +965,9 @@ internal sealed class JobSql
     /// <summary><see cref="CheckpointLook"/> for a look somebody asked for.</summary>
     public string CheckpointAskedLook { get; }
 
+    /// <summary><see cref="CheckpointLook"/> for a scan of the history.</summary>
+    public string CheckpointScan { get; }
+
     public string Heartbeat { get; }
 
     public string Complete { get; }
@@ -905,6 +977,15 @@ internal sealed class JobSql
 
     /// <summary><see cref="CompleteLook"/> for a look somebody asked for.</summary>
     public string CompleteAskedLook { get; }
+
+    /// <summary><see cref="CompleteLook"/> for a scan of the history.</summary>
+    public string CompleteScan { get; }
+
+    /// <summary>Begins scans of the history, each only if no other planner has.</summary>
+    public string BeginScans { get; }
+
+    /// <summary>The windows marked as loaded elsewhere, of some owners and types.</summary>
+    public string Loaded { get; }
 
     /// <summary>Notes what the planned looks somebody asked for cover, and in how many jobs.</summary>
     public string MarkAsked { get; }

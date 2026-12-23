@@ -9,7 +9,7 @@ internal sealed record WorldEnd(int Records, int Changes, int Lost, int Old, int
     /// <summary>Records the API has that the table said were gone, at any time of the world.</summary>
     public int Hidden { get; init; }
 
-    /// <summary>Records that a second look found missing or outdated and stored.</summary>
+    /// <summary>Records that a second look or a scan found missing or outdated and stored.</summary>
     public long Repaired { get; init; }
 
     public int Wrong => Lost + Old + Extra + Hidden;
@@ -58,6 +58,9 @@ internal sealed class RehearsedWorld(HttpRecipe recipe, RehearsalSettings settin
     /// </summary>
     private static readonly (TimeSpan After, TimeSpan Lasts) ShortBlindness = (TimeSpan.FromHours(4), TimeSpan.FromHours(3));
     private static readonly (TimeSpan After, TimeSpan Lasts) LongBlindness = (TimeSpan.FromHours(50), TimeSpan.FromHours(40));
+
+    /// <summary>How long most of history looks empty: until it has loaded, and long before a scan reads it again.</summary>
+    private static readonly TimeSpan HistoryBlindness = TimeSpan.FromHours(3);
 
     private enum Fault
     {
@@ -202,6 +205,9 @@ internal sealed class RehearsedWorld(HttpRecipe recipe, RehearsalSettings settin
         if (settings.HasWindow && trouble.HasFlag(Trouble.ShortLists))
             twin.Blind.AddRange([(Start + ShortBlindness.After, Start + ShortBlindness.After + ShortBlindness.Lasts), (Start + LongBlindness.After, Start + LongBlindness.After + LongBlindness.Lasts)]);
 
+        if (settings.HasWindow && trouble.HasFlag(Trouble.ShortHistory))
+            twin.BlindToHistory = (Start + HistoryBlindness, Start - 2 * settings.Slice);
+
         // Left out only now, so that the ones that stay happen when they did in the world with all of them.
         if (!trouble.HasFlag(Trouble.Interruptions))
         {
@@ -253,7 +259,7 @@ internal sealed class RehearsedWorld(HttpRecipe recipe, RehearsalSettings settin
         }
     }
 
-    /// <summary>Notes what each day's look found, which the next day's replaces.</summary>
+    /// <summary>Notes what each day's look and each scan found, which the next one's replaces.</summary>
     private async Task FollowLooksAsync(Dictionary<DateTimeOffset, long> repaired, RehearsalClock clock, CancellationToken cancellationToken)
     {
         await using var source = NpgsqlDataSource.Create(database.ConnectionString);
@@ -263,7 +269,12 @@ internal sealed class RehearsedWorld(HttpRecipe recipe, RehearsalSettings settin
             while (true)
             {
                 await Task.Delay(settings.Every, clock, cancellationToken);
-                await using var command = source.CreateCommand("SELECT day, missing + outdated FROM synclane.looks WHERE missing + outdated > 0");
+                await using var command = source.CreateCommand(
+                    """
+                    SELECT day, missing + outdated FROM synclane.looks WHERE missing + outdated > 0
+                    UNION ALL
+                    SELECT scan_at, scan_missing + scan_outdated FROM synclane.looks WHERE scan_missing + scan_outdated > 0
+                    """);
                 await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 
                 // Sequential: rows of one data reader.

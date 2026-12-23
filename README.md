@@ -49,6 +49,37 @@ dotnet add package SyncLane.Http             # recipes instead of handlers
 dotnet tool install --global SyncLane.Cli    # synclane init, test, rehearse and mcp
 ```
 
+### Connect your AI assistant
+
+The packages do not connect an assistant by themselves; one command does. In your project's folder, for Claude Code:
+
+```bash
+claude mcp add --scope project synclane -- dnx SyncLane.Cli@0.15.1 --yes mcp
+```
+
+`dnx` comes with the .NET 10 SDK and fetches `SyncLane.Cli` when the assistant starts it, so nothing else needs installing. Keep the version in it: without one, `dnx` runs whichever version the machine already has. The command writes this `.mcp.json`, which you can also write by hand. Commit it, and everyone who opens the project gets the tools after approving them once:
+
+```json
+{
+  "mcpServers": {
+    "synclane": { "command": "dnx", "args": ["SyncLane.Cli@0.15.1", "--yes", "mcp"] }
+  }
+}
+```
+
+Cursor, VS Code, Docker and the rest are in [docs/ai.md](docs/ai.md#setting-it-up). Start `claude` in the folder, approve the server when it asks, and type `/mcp` to see its tools. Then ask, for example:
+
+> Keep the issues of the GitLab project gitlab-org/cli in a table of our database, with SyncLane. The list is public: `curl 'https://gitlab.com/api/v4/projects/gitlab-org%2Fcli/issues?updated_after=2026-12-01T00:00:00Z&per_page=100'`
+
+[What happens next, step by step](docs/ai.md#an-example-from-start-to-finish), ends with the rows in your table. Who does what:
+
+| Who | What |
+| --- | --- |
+| **You** | Have the right to call the API, and its key. Put the key in the MCP server's environment, never in the conversation. Read what the assistant wrote before it goes live. |
+| **Your assistant** | Writes the recipe and the code that registers it, with your own account and your own model. It may be wrong, which is what the next row is for. |
+| **`synclane mcp`** | Runs on your machine. Tests the recipe against the real API and rehearses it against a twin. Needs no key of ours, calls no AI service, and returns field names and counts, never a record or a credential. |
+| **SyncLane in your application** | Schedules, pages, retries, keeps to the rate limit and writes the table, for as long as the application runs. It needs neither the assistant nor MCP. |
+
 ### With a recipe
 
 For an API that lists JSON records page by page, you write no request code. Give your AI assistant `synclane mcp` and a curl that works, and it writes the recipe, checks it and runs it for two pages ([docs/ai.md](docs/ai.md)); or run `synclane init` and `synclane test` yourself ([docs/recipes.md](docs/recipes.md#starting-from-a-curl)). `synclane rehearse` then puts the recipe through a year's worth of faults in about a minute, and says whether a record would be lost, why, and what keeps it ([docs/recipes.md](docs/recipes.md#rehearsing-before-you-go-live)). Then:
@@ -187,7 +218,7 @@ The same pages, as a website: [synclane-dev.github.io/synclane](https://synclane
 
 ## Project status
 
-Version 0.12. Before 1.0 a minor version may still change the API; every change is listed in [CHANGELOG.md](CHANGELOG.md). The design comes from a job system that has synced external APIs for many accounts in production; this repository is a clean, general rewrite with its own tests, run on PostgreSQL 14 to 18 and through PgBouncer, but this code has not yet run in production itself. Try it on something that is allowed to fail first.
+Version 0.15. Before 1.0 a minor version may still change the API; every change is listed in [CHANGELOG.md](CHANGELOG.md). The design comes from a job system that has synced external APIs for many accounts in production; this repository is a clean, general rewrite with its own tests, run on PostgreSQL 14 to 18 and through PgBouncer, but this code has not yet run in production itself. Try it on something that is allowed to fail first.
 
 ## Development
 

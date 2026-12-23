@@ -130,5 +130,7 @@ public class PrioritiesTests
         Assert.True(Priorities.Of(JobPriority.Low, 0) - Priorities.Boost < Priorities.Of(JobPriority.High, 0));
         Assert.True(Priorities.Of(JobPriority.High, lastType) < Priorities.Of(JobPriority.Normal, 0));
         Assert.True(Priorities.Of(JobPriority.Normal, lastType) < Priorities.Of(JobPriority.Low, 0));
+        Assert.True(Priorities.Of(JobPriority.Low, lastType) < Priorities.Last(0));
+        Assert.Equal((JobPriority.Low, JobPriority.Low), (Priorities.LevelOf(Priorities.Last(lastType)), Priorities.LevelOf(Priorities.Last(lastType) - Priorities.Boost)));
     }
 }

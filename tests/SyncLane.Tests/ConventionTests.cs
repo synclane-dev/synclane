@@ -69,6 +69,24 @@ public partial class ConventionTests
     }
 
     [Fact]
+    public void The_documentation_names_this_version()
+    {
+        var version = System.Xml.Linq.XDocument.Load(Path.Combine(Root, "Directory.Build.props"))
+            .Descendants("Version").Single().Value;
+        var minor = string.Join('.', version.Split('.', '-').Take(2));
+
+        Assert.Contains($"\nVersion {minor}. ", File.ReadAllText(Path.Combine(Root, "README.md")).ReplaceLineEndings("\n"));
+
+        // Without a version, dnx runs the one a machine already has, however old.
+        foreach (var page in new[] { "README.md", "docs/ai.md", "docs/demo.md", "src/SyncLane.Cli/README.md" })
+        {
+            var commands = ToolCommand().Matches(File.ReadAllText(Path.Combine(Root, page)));
+            Assert.NotEmpty(commands);
+            Assert.All(commands, command => Assert.Equal($"@{version}", command.Groups[1].Value));
+        }
+    }
+
+    [Fact]
     public void Error_codes_are_unique_and_follow_the_numbering()
     {
         var values = Codes.Select(code => (string)code.GetRawConstantValue()!).ToList();
@@ -221,6 +239,9 @@ public partial class ConventionTests
 
     [GeneratedRegex(@"```csharp\r?\n(.*?)```", RegexOptions.Singleline)]
     private static partial Regex CSharpBlock();
+
+    [GeneratedRegex(@"SyncLane\.Cli(@[^\s""]+)?""?,?\s""?--yes")]
+    private static partial Regex ToolCommand();
 
     [GeneratedRegex(@"`(SL[0-9]{4})`")]
     private static partial Regex DocumentedCode();

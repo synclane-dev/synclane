@@ -136,6 +136,11 @@ public class SecondLookPlanningTests
         // One job was more than it could be, so the day is read in slices after all.
         Assert.Equal((Day.AddDays(-1), Day.AddDays(-1).AddHours(1)), Window(Look() with { Small = true, GivenUp = true }));
 
+        // The whole day that was given up and the last slice in its place end alike, and are two jobs.
+        Assert.NotEqual(
+            Plan(Seen() with { Look = Look() with { Small = true } }, evening, slice: Hour)!.DedupKey,
+            Plan(Seen() with { Look = Look() with { Small = true, GivenUp = true, Day = Day, LookedTo = Day.AddHours(-1) } }, evening, slice: Hour)!.DedupKey);
+
         (DateTimeOffset?, DateTimeOffset?) Window(LookState look)
         {
             var job = Plan(Seen() with { Look = look }, evening, slice: Hour)!;

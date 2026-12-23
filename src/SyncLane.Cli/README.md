@@ -34,7 +34,9 @@ synclane test orders.jsonc
 `test` runs the recipe for two pages through the same code your application uses, with no database. It reports:
 - the fields it found;
 - whether the record key is unique;
-- whether page 2 brought new records.
+- whether page 2 brought new records;
+- whether the API keeps to the recipe's time window, and by which of a record's dates;
+- what else to change before you use it, such as a page size the API does not give.
 
 It never prints record values, cursors or credentials. It exits with 1 when the recipe does not work, so it can run in CI.
 
@@ -62,7 +64,7 @@ It sends nothing to the real API and asks for no credential. It needs a PostgreS
 { "mcpServers": { "synclane": { "command": "synclane", "args": ["mcp"] } } }
 ```
 
-With the .NET 10 SDK it runs without installing anything, as `"command": "dnx", "args": ["SyncLane.Cli", "--yes", "mcp"]`. It is listed in the MCP Registry as `io.github.synclane-dev/synclane`, and the "MCP Server" tab of this page gives the settings for VS Code and Visual Studio.
+With the .NET 10 SDK it runs without installing anything, as `"command": "dnx", "args": ["SyncLane.Cli@0.15.1", "--yes", "mcp"]`. It is listed in the MCP Registry as `io.github.synclane-dev/synclane`, and the "MCP Server" tab of this page gives the settings for VS Code and Visual Studio.
 
 It runs on your machine with your own assistant: no AI service is called and no port is opened, except on the loopback address while a rehearsal runs. The tools work only in the folder the server starts in (or `--folder`), and return what the commands print: structure, never data or credentials. Write a token as `$NAME` in the curl and set the variable in the server's environment, so it never enters the conversation. Setup for several assistants: [docs/ai.md](https://github.com/synclane-dev/synclane/blob/main/docs/ai.md).
 

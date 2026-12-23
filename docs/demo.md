@@ -37,7 +37,7 @@ The demo maps its monitor, read-only, at `/synclane`, so an AI assistant can say
   "mcpServers": {
     "synclane-demo": {
       "command": "dnx",
-      "args": ["SyncLane.Cli", "--yes", "mcp", "--server", "http://localhost:8080/synclane"]
+      "args": ["SyncLane.Cli@0.15.1", "--yes", "mcp", "--server", "http://localhost:8080/synclane"]
     }
   }
 }

@@ -450,6 +450,20 @@ public sealed class RehearsalTests : IDisposable
         Assert.Equal(0, end.Repaired);
     }
 
+    /// <summary>
+    /// Three of the five days of history are empty while it loads. No daily look reaches back that far, so what the table
+    /// lacks stays missing until the history is read again.
+    /// </summary>
+    [PostgresFact(Timeout = 600_000)]
+    public async Task A_scan_of_the_history_finds_what_was_missing_when_it_loaded()
+    {
+        var end = await LiveJsonAsync(Json(Paging("cursor"), lateBy: 60), Settings() with { Verify = true }, Trouble.All | Trouble.ShortHistory);
+
+        Assert.True(end.IsClean, $"{end}");
+        Assert.Empty(end.GivenUp);
+        Assert.True(end.Repaired > 1_000, $"{end}");
+    }
+
     [Theory]
     [InlineData("page", 0, true, (int)Trouble.MovedPages, 15, true)]
     [InlineData("cursor", 1200, true, (int)Trouble.LateChanges, 20, true)]

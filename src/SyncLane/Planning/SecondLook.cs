@@ -76,9 +76,10 @@ internal static class SecondLook
         // One job, or one per slice, the most a job should read. A job that was given up may have been too long.
         var end = look is { Small: true, GivenUp: false } || day - start <= rule.Slice ? day : start + rule.Slice;
 
+        // Both ends are in the key: a job that was given up and the last of the shorter ones in its place end alike.
         return new PlannedJob(
             owner.Key, owner.LaneOrKey, type.Name, JobMode.Manual, Priorities.Of(JobPriority.Low, type.Priority), start, end,
-            $"{KeyPrefix}{Text(day)}/{Text(end)}", RequestedBy: RequestedBy);
+            $"{KeyPrefix}{Text(day)}/{Text(start)}/{Text(end)}", RequestedBy: RequestedBy);
     }
 
     /// <summary>
@@ -113,9 +114,12 @@ internal static class SecondLook
     public static bool IsAsked(string key) => key.StartsWith(AskedPrefix, StringComparison.Ordinal);
 
     /// <summary>When the look a job belongs to was asked for. With the owner and type it names the look.</summary>
-    public static DateTimeOffset AskedAt(string key) =>
+    public static DateTimeOffset AskedAt(string key) => MomentAfter(AskedPrefix, key);
+
+    /// <summary>The moment that names a look, in milliseconds, between the prefix of its keys and the next slash.</summary>
+    public static DateTimeOffset MomentAfter(string prefix, string key) =>
         DateTimeOffset.FromUnixTimeMilliseconds(long.Parse(
-            key.AsSpan(AskedPrefix.Length, key.IndexOf('/', AskedPrefix.Length) - AskedPrefix.Length), CultureInfo.InvariantCulture));
+            key.AsSpan(prefix.Length, key.IndexOf('/', prefix.Length) - prefix.Length), CultureInfo.InvariantCulture));
 
     /// <summary>
     /// How long after the end of a day, and the overlap, an owner's look is due: one hour to twenty-three, always the
@@ -151,6 +155,12 @@ internal sealed record LookState(DateTimeOffset SeenTo, DateTimeOffset LookedTo,
 {
     /// <summary>A look somebody asked for that is not planned yet.</summary>
     public LookAsk? Ask { get; init; }
+
+    /// <summary>Whether the handler can tell what the destination lacks. <c>null</c> until a look read a record.</summary>
+    public bool? Counts { get; init; }
+
+    /// <summary>The latest scan of the whole history, or <c>null</c> before the first.</summary>
+    public ScanState? Scan { get; init; }
 }
 
 /// <summary>What somebody asked to have read again.</summary>

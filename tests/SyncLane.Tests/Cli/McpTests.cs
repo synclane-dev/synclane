@@ -120,6 +120,17 @@ public sealed class McpTests : IDisposable
     }
 
     [Fact]
+    public async Task Init_creates_the_folder_of_the_file_it_writes()
+    {
+        await using var session = await Session.StartAsync(Host());
+
+        var init = await CallAsync(session, "synclane_init", new() { ["curl"] = $"curl '{Url}'", ["file"] = "recipes/orders.jsonc" });
+
+        Assert.StartsWith("Done.", init);
+        Assert.True(File.Exists(Path.Combine(_folder.FullName, "recipes", "orders.jsonc")));
+    }
+
+    [Fact]
     public async Task A_path_outside_the_folder_is_refused_before_anything_is_sent_or_read()
     {
         var tools = new RecipeTools(Host());

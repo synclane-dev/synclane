@@ -49,7 +49,8 @@ public sealed class CommandTests : IDisposable
         Assert.Contains("Key:     $.id, unique across 4 records.", output);
         Assert.Contains("Paging:  page 2 brought new records; more pages follow.", output);
         Assert.Contains("Budget:  'example-shop' was not used", output);
-        Assert.Contains("The recipe works.", output);
+        Assert.Contains("The recipe reads the API. Before you use it:", output);
+        Assert.Contains("  - The recipe sends no end", output);
         Assert.All(api.Seen.Skip(1), request => Assert.Equal($"Bearer {EnvironmentToken}", request.Authorization));
         Assert.Equal(["1", "2"], api.Seen.Skip(1).Select(request => request.Page));
         NothingSecretIn(output + _error);
@@ -82,6 +83,15 @@ public sealed class CommandTests : IDisposable
     }
 
     [Fact]
+    public async Task A_curl_in_quotes_works_like_a_pasted_one()
+    {
+        var exit = await Run(new ShopApi(), null, "init", $"curl -H 'Accept: application/json' '{Curl}'");
+
+        Assert.Equal((0, ""), (exit, _error.ToString()));
+        Assert.Contains("Wrote orders.jsonc.", _out.ToString());
+    }
+
+    [Fact]
     public async Task Init_does_not_replace_a_file_unless_told_to()
     {
         File.WriteAllText(Path.Combine(_folder.FullName, "orders.jsonc"), "mine");
@@ -92,6 +102,16 @@ public sealed class CommandTests : IDisposable
         Assert.Equal((1, 0), (refused, forced));
         Assert.Contains(CliErrorCodes.OutputExists, _error.ToString());
         Assert.NotEqual("mine", File.ReadAllText(Path.Combine(_folder.FullName, "orders.jsonc")));
+    }
+
+    [Fact]
+    public async Task Init_creates_the_folder_of_the_file_it_writes()
+    {
+        var exit = await Run(new ShopApi(), null, "init", "--out", "recipes/shop/orders.jsonc", "curl", Curl);
+
+        Assert.Equal(0, exit);
+        Assert.True(File.Exists(Path.Combine(_folder.FullName, "recipes", "shop", "orders.jsonc")));
+        Assert.Contains("Next: synclane test recipes/shop/orders.jsonc", _out.ToString());
     }
 
     /// <summary>The second page holds the first one's last record on purpose, and here nothing else.</summary>

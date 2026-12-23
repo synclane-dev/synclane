@@ -38,6 +38,8 @@ internal sealed class QueuePlanner(JobStore store, TimeProvider time)
             .ToList();
         missing.AddRange(asked.SelectMany(look => look.Jobs));
 
+        var beginning = await PlanScansAsync(queue, owners, coverage, missing, now, cancellationToken);
+
         var planned = await store.EnqueueAsync(queue.Name, missing, now, cancellationToken);
 
         // A second look starts from now on: what was read before is not looked at again. Once per owner and type.
@@ -55,6 +57,33 @@ internal sealed class QueuePlanner(JobStore store, TimeProvider time)
         if (asked.Count > 0)
             await store.MarkAskedAsync(queue.Name, asked, cancellationToken);
 
+        if (beginning.Count > 0)
+            await store.BeginScansAsync(queue.Name, beginning, cancellationToken);
+
         return planned;
+    }
+
+    /// <summary>
+    /// Adds the next jobs of the scans that are due to <paramref name="missing"/>, and returns those that begin. A scan
+    /// rests between its jobs, so most rounds have none and ask the database nothing more.
+    /// </summary>
+    private async Task<List<ScanStart>> PlanScansAsync(
+        QueueOptions queue, IReadOnlyList<JobOwner> owners, Dictionary<CoverageKey, TypeCoverage> coverage, List<PlannedJob> missing,
+        DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        var due = owners
+            .DistinctBy(owner => owner.Key)
+            .SelectMany(owner => queue.Types.Select(type => (Owner: owner, Type: type, Seen: coverage.GetValueOrDefault(new CoverageKey(owner.Key, type.Name)))))
+            .Where(one => one.Seen is not null && HistoryScan.IsDue(one.Type, one.Seen, now))
+            .ToList();
+        if (due.Count == 0)
+            return [];
+
+        var loaded = await store.GetLoadedAsync(queue.Name, [.. due.Select(one => new CoverageKey(one.Owner.Key, one.Type.Name))], cancellationToken);
+        var plans = due
+            .Select(one => HistoryScan.Plan(one.Owner, one.Type, one.Seen!, loaded.GetValueOrDefault(new CoverageKey(one.Owner.Key, one.Type.Name)) ?? [], now))
+            .ToList();
+        missing.AddRange(plans.Select(plan => plan.Job).OfType<PlannedJob>());
+        return [.. plans.Select(plan => plan.Start).OfType<ScanStart>()];
     }
 }
