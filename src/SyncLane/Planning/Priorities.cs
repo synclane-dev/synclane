@@ -27,6 +27,12 @@ internal static class Priorities
         _ => throw new ArgumentOutOfRangeException(nameof(level))
     };
 
+    /// <summary>
+    /// Behind every other job of the queue, low ones of any type included. It reads as <see cref="JobPriority.Low"/>.
+    /// One second look runs at a time in a queue, so a scan of one type would otherwise hold up another type's daily looks.
+    /// </summary>
+    public static int Last(int typeOrder) => 2 * Step + typeOrder;
+
     public static JobPriority LevelOf(int stored)
     {
         if (stored <= UrgentBand / 2)

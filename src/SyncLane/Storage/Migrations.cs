@@ -34,6 +34,7 @@ internal static class Migrations
         new(25, "second looks", SecondLooks),
         new(26, "what looks found", LooksFound),
         new(27, "asked looks", AskedLooks),
+        new(28, "scans of the history", HistoryScans),
     ];
 
     public static int Latest => All[^1].Version;
@@ -633,5 +634,24 @@ internal static class Migrations
             ADD COLUMN IF NOT EXISTS asked_records  bigint  NOT NULL DEFAULT 0,
             ADD COLUMN IF NOT EXISTS asked_missing  bigint,
             ADD COLUMN IF NOT EXISTS asked_outdated bigint;
+        """;
+
+    /// <summary>
+    /// The latest scan of an owner's whole history: when it began, where it ends, how far it has read, how long its next
+    /// job may be, the pages it has cost, which say how long it rests, and what it has found. <c>counts</c> says whether the
+    /// handler could tell what the destination lacked, going by the last page of a look that had a record.
+    /// </summary>
+    private static string HistoryScans(string schema) =>
+        $"""
+        ALTER TABLE {schema}.{JobSql.LooksTableName}
+            ADD COLUMN IF NOT EXISTS counts        boolean,
+            ADD COLUMN IF NOT EXISTS scan_at       timestamptz,
+            ADD COLUMN IF NOT EXISTS scan_to       timestamptz,
+            ADD COLUMN IF NOT EXISTS scanned_to    timestamptz,
+            ADD COLUMN IF NOT EXISTS scan_step     interval,
+            ADD COLUMN IF NOT EXISTS scan_pages    bigint NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS scan_records  bigint NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS scan_missing  bigint,
+            ADD COLUMN IF NOT EXISTS scan_outdated bigint;
         """;
 }

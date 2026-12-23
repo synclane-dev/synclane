@@ -430,7 +430,7 @@ public class SecondLookTests : PostgresTest
         }
     }
 
-    private async Task<IReadOnlyList<Job>> LooksAsync() => [.. (await JobsAsync()).Where(job => job.IsVerification)];
+    private async Task<IReadOnlyList<Job>> LooksAsync() => [.. (await JobsAsync()).Where(job => job.IsVerification && !HistoryScan.IsKey(job.DedupKey!))];
 
     private Task<string?> FoundAsync() => ScalarAsync<string>(
         $"SELECT records || ' records, ' || coalesce(missing::text, 'unknown') || ' missing, ' || coalesce(outdated::text, 'unknown') || ' outdated' FROM {Schema}.looks");
