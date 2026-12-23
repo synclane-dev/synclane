@@ -162,18 +162,137 @@ public class SecondLookTests : PostgresTest
         Assert.Equal((null, (DateTimeOffset?)Noon), (before.DueSince, after.DueSince));
     }
 
+    /// <summary>
+    /// The case the entry is for: a list that shows every change half an hour late against an overlap of five minutes
+    /// lacks records day after day, nothing fails, and only a longer overlap ends it.
+    /// </summary>
+    [PostgresFact]
+    public async Task Records_missing_day_after_day_are_a_problem_that_names_overlap_until_a_longer_one_ends_it()
+    {
+        var api = new LateList(_clock, TimeSpan.FromMinutes(30));
+        await LiveUntilAsync(Day.AddDays(3), api.Handler);
+        Assert.Empty(await ProblemsAsync());
+
+        await LiveUntilAsync(Day.AddDays(5), api.Handler);
+
+        var problem = Assert.Single(await ProblemsAsync());
+        Assert.Equal((Queue, SyncErrorCodes.RecordsKeepMissing, 0, 0, 1), (problem.Queue, problem.Code, problem.Jobs, problem.Abandoned, problem.Owners));
+        Assert.Equal(["orders"], problem.Types);
+        Assert.Equal((Day, Day.AddDays(3)), (problem.FirstSeen, problem.LastSeen));
+        Assert.Contains("raise overlap", problem.Example);
+        Assert.Empty((await Monitor().GetProblemsAsync("another")).GetValueOrThrow());
+
+        await LiveUntilAsync(Day.AddDays(12), api.Handler, overlap: Hour);
+
+        Assert.Empty(await ProblemsAsync());
+        Assert.Equal((true, 0L), ((await FreshnessAsync()).LastLook!.Finished, (await FreshnessAsync()).LastLook!.Missing));
+        Assert.Equal(api.Shown, api.Stored);
+    }
+
+    /// <summary>One bad day is the API's, not the settings': the records come back and nobody is told to change anything.</summary>
+    [PostgresFact]
+    public async Task An_api_that_was_empty_once_is_counted_on_its_day_and_is_no_problem()
+    {
+        var api = new LateList(_clock, TimeSpan.Zero) { EmptyFrom = Day.AddDays(2).AddHours(20), EmptyTo = Day.AddDays(4).AddHours(8) };
+
+        await LiveUntilAsync(Day.AddDays(8), api.Handler);
+
+        Assert.Empty(await ProblemsAsync());
+        var missing = (await DaysAsync()).Where(day => day.Missing > 0).ToList();
+        Assert.InRange(missing.Count, 1, 2);
+        Assert.Equal(api.Shown, api.Stored);
+    }
+
+    [PostgresFact]
+    public async Task What_the_looks_of_all_owners_found_is_counted_once_on_the_day_they_looked_at()
+    {
+        var handler = new ScriptedHandler((job, _) => Task.FromResult(new JobPage(null, 2_000)
+        {
+            Missing = job.IsVerification && job.Owner == "store-1" ? 1 : null
+        }));
+
+        await LiveUntilAsync(Day.AddDays(3), handler, slice: TimeSpan.FromHours(6), owners: [Owner, new("store-2")]);
+
+        // Day 1 was read in four slices: a look counts once, with what all its slices found.
+        var day = Assert.Single(await DaysAsync(), bucket => bucket.Start == Day.AddDays(1));
+        Assert.Equal((2L, 4L, (long?)null), (day.Looks, day.Missing, day.Outdated));
+        Assert.Equal(0, (await DaysAsync()).Single(bucket => bucket.Start == Day.AddDays(2)).Looks);
+    }
+
+    [PostgresFact]
+    public async Task An_owner_nobody_looked_at_again_does_not_read_as_complete()
+    {
+        await LiveUntilAsync(Day.AddHours(23));
+        Assert.Null((await FreshnessAsync()).LastLook);
+
+        await LiveUntilAsync(Day.AddDays(2), new ScriptedHandler((job, _) => Task.FromResult(new JobPage(null, job.IsVerification ? 0 : 10))));
+
+        var empty = (await FreshnessAsync()).LastLook!;
+        Assert.Equal((true, 0L, Day.AddDays(1)), (empty.Finished, empty.Records, empty.LookedTo));
+
+        await ExecuteAsync($"UPDATE {Schema}.looks SET day = '{Day.AddDays(2):O}', records = 7, missing = 2, outdated = 1");
+
+        var going = Assert.Single(Assert.Single((await Monitor().GetFreshnessOwnersAsync(new FreshnessOwnerQuery { Queues = [Queue] })).Items).Rows).LastLook!;
+        Assert.Equal((false, 7L, (long?)2, (long?)1), (going.Finished, going.Records, going.Missing, going.Outdated));
+    }
+
+    private ISyncLaneMonitor Monitor() => MonitorTests.MonitorFor(Store, Schema, _clock);
+
+    private async Task<IReadOnlyList<ProblemGroup>> ProblemsAsync() => (await Monitor().GetProblemsAsync()).GetValueOrThrow();
+
+    private async Task<OwnerFreshness> FreshnessAsync() => Assert.Single((await Monitor().GetFreshnessAsync(new FreshnessQuery())).Items);
+
+    private async Task<IReadOnlyList<VolumeBucket>> DaysAsync() =>
+        (await Monitor().GetVolumeAsync(new VolumeQuery { From = Day, Unit = VolumeUnit.Day })).GetValueOrThrow();
+
+    /// <summary>A list with a change every ten minutes that shows each one late, and the table its records go to.</summary>
+    private sealed class LateList(ManualClock clock, TimeSpan late)
+    {
+        private static readonly TimeSpan Between = TimeSpan.FromMinutes(10);
+
+        private readonly HashSet<DateTimeOffset> _stored = [];
+
+        public DateTimeOffset? EmptyFrom { get; init; }
+
+        public DateTimeOffset? EmptyTo { get; init; }
+
+        /// <summary>Looks begin with the type's first round: what history missed before it is not theirs to find.</summary>
+        private static readonly DateTimeOffset Begin = Day.AddHours(9);
+
+        /// <summary>Changes of the days that were looked at by now.</summary>
+        public int Shown => (int)((clock.GetUtcNow().AddDays(-2) - Begin) / Between);
+
+        public int Stored => _stored.Count(at => at >= Begin && at < clock.GetUtcNow().AddDays(-2));
+
+        public ScriptedHandler Handler => new((job, _) =>
+        {
+            var now = clock.GetUtcNow();
+            var (records, missing) = (0, 0);
+            for (var at = job.WindowStart!.Value; at < job.WindowEnd && !(now >= EmptyFrom && now < EmptyTo); at += TimeSpan.FromMinutes(5))
+            {
+                if (at.Minute % 10 != 0 || at + late > now)
+                    continue;
+
+                records++;
+                missing += _stored.Add(at) ? 1 : 0;
+            }
+
+            return Task.FromResult(new JobPage(null, records) { Missing = missing, Outdated = 0 });
+        });
+    }
+
     private static PlannedJob LookJob(string owner) =>
         Planned(owner, key: $"{SecondLook.KeyPrefix}2026-03-10T00:00:00Z/2026-03-10T00:00:00Z", mode: JobMode.Manual,
             priority: Priorities.Of(JobPriority.Low, 0), windowStart: Noon.AddDays(-2), windowEnd: Noon.AddHours(-12));
 
     /// <summary>Plans every hour and runs what is due, as an application does.</summary>
-    private async Task LiveUntilAsync(DateTimeOffset until, ScriptedHandler? handler = null, TimeSpan? slice = null, TimeSpan? step = null)
+    private async Task LiveUntilAsync(DateTimeOffset until, ScriptedHandler? handler = null, TimeSpan? slice = null, TimeSpan? step = null, TimeSpan? overlap = null, JobOwner[]? owners = null)
     {
         var scripted = handler ?? new ScriptedHandler((_, _) => Task.FromResult(new JobPage(null, 10)));
-        var queue = Orders(every: Hour, slice: slice);
+        var queue = Orders(every: Hour, slice: slice, overlap: overlap);
         while (_clock.GetUtcNow() < until)
         {
-            await new QueuePlanner(Store, _clock).PlanAsync(queue, [Owner], CancellationToken.None);
+            await new QueuePlanner(Store, _clock).PlanAsync(queue, owners ?? [Owner], CancellationToken.None);
             while (await LeaseAsync(Worker, _clock.GetUtcNow()) is { } job)
                 await Runner(scripted, _clock).RunAsync(queue, job, Worker, CancellationToken.None);
 
@@ -192,11 +311,11 @@ public class SecondLookTests : PostgresTest
         return new JobRunner(Store, new RunningJobs(), services.GetRequiredService<IServiceScopeFactory>(), time, new SyncLaneMetrics(), _logs.For<JobRunner>());
     }
 
-    internal static QueueOptions Orders(bool ordered = false, TimeSpan? every = null, TimeSpan? slice = null) =>
+    internal static QueueOptions Orders(bool ordered = false, TimeSpan? every = null, TimeSpan? slice = null, TimeSpan? overlap = null) =>
         new SyncLaneOptions().AddQueue(Queue, queue =>
         {
             queue.Ordered = ordered;
-            queue.Windowed<ScriptedHandler>("orders", TimeSpan.FromDays(7), slice ?? TimeSpan.FromDays(7), every, TimeSpan.FromMinutes(5), verify: true);
+            queue.Windowed<ScriptedHandler>("orders", TimeSpan.FromDays(7), slice ?? TimeSpan.FromDays(7), every, overlap ?? TimeSpan.FromMinutes(5), verify: true);
         }).Queue(Queue);
 
     /// <summary>A clock whose measured time moves with it, for pages that take a while.</summary>

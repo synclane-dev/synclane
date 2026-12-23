@@ -209,4 +209,11 @@ internal static class SyncLaneErrors
         $"Budget '{budget}' has no token for {wait.TotalSeconds:0.#} s, longer than MaxBudgetWait ({maxWait.TotalSeconds:0.#} s). " +
         "The job gave its slot back without using an attempt and runs again when the token is due. If this happens " +
         "often, the budget is smaller than the work: raise its limit if the API allows, or plan fewer jobs.");
+
+    public static SyncError RecordsKeepMissing(IReadOnlyList<string> types, int days, int over) => new(
+        SyncErrorCodes.RecordsKeepMissing, SyncErrorKind.Configuration,
+        $"On {days} or more of the last {over} days, second looks found records that the first reading of {string.Join(", ", types)} " +
+        "had missed. They are stored now, up to two days late. Most likely the API shows some changes later than overlap covers: " +
+        "raise overlap above the delay its documentation states, and give a recipe that delay as window.lateBy. A list " +
+        "paged by number also needs an overlap of at least every. This entry goes away by itself once the days are fewer.");
 }

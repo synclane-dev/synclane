@@ -36,6 +36,17 @@ internal static class SecondLook
     /// </summary>
     public const int FewRecords = 1_000;
 
+    /// <summary>
+    /// On how many of the last <see cref="RepeatOver"/> days looks must have found missing records of a type before the
+    /// monitor calls it a problem. In a simulation of four weeks, an API that answered with empty lists for up to 60 hours
+    /// made two such days at most, and one that showed 2% of its changes up to an hour late, against an overlap of ten
+    /// minutes, made seven of seven.
+    /// </summary>
+    public const int RepeatDays = 3;
+
+    /// <summary>The days <see cref="RepeatDays"/> are counted over, up to yesterday.</summary>
+    public const int RepeatOver = 7;
+
     public static bool IsKey(string? key) => key is not null && key.StartsWith(KeyPrefix, StringComparison.Ordinal);
 
     /// <summary>The next job of the owner's look, or <c>null</c> when none is due.</summary>

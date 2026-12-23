@@ -132,4 +132,7 @@ public static class SyncErrorCodes
 
     /// <summary>A rate budget had no token within <c>MaxBudgetWait</c>, so the job gave its slot back.</summary>
     public const string BudgetWaitTooLong = "SL4003";
+
+    /// <summary>Second looks (<c>verify</c>) keep finding records that the first reading of a job type missed.</summary>
+    public const string RecordsKeepMissing = "SL4004";
 }
