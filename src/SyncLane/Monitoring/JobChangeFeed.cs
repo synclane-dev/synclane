@@ -16,10 +16,12 @@ namespace SyncLane.Monitoring;
 /// <remarks>
 /// A pooler in transaction mode accepts <c>LISTEN</c> and never delivers what it hears, without an error, and the server
 /// connection it lent keeps the registration: every change sent there afterwards reaches whichever client the pooler
-/// lends it to next, which then times out now and again. So each new connection first listens on a channel of its own,
-/// which nothing else ever notifies, and waits to hear a probe sent there through <paramref name="sending"/>, the
-/// connection everything else writes on. Only a connection that hears it listens on the schema's channel. One that does
-/// not stops listening for good, and workers poll.
+/// lends it to next, which then times out now and again. One notification is enough for that, so each new connection is
+/// first checked without sending any: behind a pooler that lends its server connection to others between statements it
+/// never listens at all. Any other connection first listens on a channel of its own, which nothing else ever notifies,
+/// and waits to hear a probe sent there through <paramref name="sending"/>, the connection everything else writes on.
+/// Only a connection that hears it listens on the schema's channel. One that does not stops listening for good, and
+/// workers poll.
 /// <para>
 /// Listening can be turned off and on while the process runs (<see cref="SetListening"/>), as the switch in the
 /// database says. Off closes the connection; readers stay and hear nothing until it is on again.
@@ -36,6 +38,12 @@ internal sealed partial class JobChangeFeed(
     // listener, where the server would keep sending to a socket nobody reads.
     private readonly NpgsqlDataSource _listenSource =
         NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(listenConnectionString) { Pooling = false }.ConnectionString);
+
+    /// <summary>
+    /// How often a connection behind a pooler is checked for being shared. On a busy pooler one try missed it 4 times in
+    /// 200, because another client was lent the server connection first.
+    /// </summary>
+    private const int SharedTries = 10;
 
     private Probe? _probe;
 
@@ -220,6 +228,13 @@ internal sealed partial class JobChangeFeed(
                 await using var connection = await _listenSource.OpenConnectionAsync(stopping);
                 connection.Notification += OnNotification;
 
+                if (await IsSharedAsync(connection, stopping))
+                {
+                    State = FeedState.Stopped;
+                    LogShared(_channel);
+                    return;
+                }
+
                 var heard = await HearsProbeAsync(connection, stopping);
 
                 // Drops the probe's channel. Behind a pooler it reaches whichever server connection the pooler lends,
@@ -281,6 +296,53 @@ internal sealed partial class JobChangeFeed(
                 pause = pause * 2 < LongestPause ? pause * 2 : LongestPause;
             }
         }
+    }
+
+    /// <summary>
+    /// Whether a pooler lends the server connection behind <paramref name="connection"/> to others between statements.
+    /// Asks only for process ids, so it disturbs nobody. A server tells its process id at login; a pooler answers the
+    /// login itself, with an id of its own. Then a second connection keeps a server connection in a transaction: if that
+    /// is the first one's, or the first one meanwhile runs on another, the pooler shares them. <c>false</c> when it
+    /// cannot tell; the probe decides then.
+    /// </summary>
+    private async Task<bool> IsSharedAsync(NpgsqlConnection connection, CancellationToken stopping)
+    {
+        if (await ServerProcessAsync(connection, stopping) == connection.ProcessID)
+            return false;
+
+        // A pooler in session mode with no server connection left makes the second connection wait.
+        using var patience = CancellationTokenSource.CreateLinkedTokenSource(stopping);
+        patience.CancelAfter(ProbePatience);
+        try
+        {
+            await using var other = await _listenSource.OpenConnectionAsync(patience.Token);
+
+            // Sequential: each try depends on which server connection the one before it left free.
+            for (var attempt = 0; attempt < SharedTries; attempt++)
+            {
+                var before = await ServerProcessAsync(connection, stopping);
+                await using var transaction = await other.BeginTransactionAsync(patience.Token);
+                if (await ServerProcessAsync(other, patience.Token) == before || await ServerProcessAsync(connection, stopping) != before)
+                    return true;
+            }
+        }
+        catch (OperationCanceledException) when (!stopping.IsCancellationRequested)
+        {
+            LogCannotTell(null, _channel);
+        }
+        catch (NpgsqlException exception)
+        {
+            LogCannotTell(exception, _channel);
+        }
+
+        return false;
+    }
+
+    /// <summary>The process id of the server connection this statement ran on.</summary>
+    private static async Task<int> ServerProcessAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand("SELECT pg_backend_pid()", connection);
+        return (int)(await command.ExecuteScalarAsync(cancellationToken))!;
     }
 
     /// <summary>
@@ -444,6 +506,17 @@ internal sealed partial class JobChangeFeed(
         "ListenConnectionString to a connection straight to the server, or through a pooler in session mode. Until then " +
         "workers look for jobs every PollInterval and live views stay quiet.")]
     private partial void LogDeaf(string channel, TimeSpan patience);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message =
+        "Not listening for job changes on channel {Channel} until the next start: the connection goes through a pooler in " +
+        "transaction mode, which accepts LISTEN but never delivers what it hears. Set ListenConnectionString to a connection " +
+        "straight to the server, or through a pooler in session mode. Until then workers look for jobs every PollInterval and " +
+        "live views stay quiet.")]
+    private partial void LogShared(string channel);
+
+    [LoggerMessage(Level = LogLevel.Debug, Message =
+        "Could not tell whether a pooler shares the connection that listens on channel {Channel}. A probe decides.")]
+    private partial void LogCannotTell(Exception? exception, string channel);
 }
 
 /// <summary>Where the change feed stands.</summary>
@@ -458,7 +531,7 @@ internal enum FeedState
     /// <summary>Its connection broke and it connects again after a pause.</summary>
     Reconnecting,
 
-    /// <summary>It heard no probe and stopped until the next start.</summary>
+    /// <summary>It cannot hear changes, as behind a pooler in transaction mode, and stopped until the next start.</summary>
     Stopped,
 
     /// <summary>Listening is turned off (<see cref="SyncLaneOptions.ListenForChanges"/>): it never connects.</summary>
