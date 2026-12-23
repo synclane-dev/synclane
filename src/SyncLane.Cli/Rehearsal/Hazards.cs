@@ -23,6 +23,15 @@ internal sealed record Hazards
 
     public int Deploys { get; init; }
 
+    /// <summary>The API deleted a record.</summary>
+    public int Deletions { get; init; }
+
+    /// <summary>A list that is read whole came incomplete, with a 200.</summary>
+    public int ShortLists { get; init; }
+
+    /// <summary>A record was missing from the list for two runs and came back.</summary>
+    public int Absences { get; init; }
+
     public static Hazards operator +(Hazards one, Hazards other) => new()
     {
         MovedPages = one.MovedPages + other.MovedPages,
@@ -30,6 +39,9 @@ internal sealed record Hazards
         StalePages = one.StalePages + other.StalePages,
         Kills = one.Kills + other.Kills,
         DatabaseOutages = one.DatabaseOutages + other.DatabaseOutages,
+        Deletions = one.Deletions + other.Deletions,
+        ShortLists = one.ShortLists + other.ShortLists,
+        Absences = one.Absences + other.Absences,
         Deploys = one.Deploys + other.Deploys
     };
 }

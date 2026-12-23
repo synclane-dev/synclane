@@ -120,7 +120,17 @@ public sealed class HttpSourceOptions
             .Select(group => HttpErrors.RecipeDeclaredTwice(group.Key)));
 
         errors.AddRange(_bindings.Where(binding => !binding.HasSink).Select(binding => HttpErrors.SinkMissing(binding.JobType)));
-        errors.AddRange(_bindings.Where(binding => binding.Postgres is not null).SelectMany(binding => binding.Postgres!.Validate(binding.JobType)));
+        errors.AddRange(_bindings.Where(binding => binding.Postgres is not null).SelectMany(binding => binding.Postgres!.Validate(binding.JobType, binding.Recipe)));
+
+        // Each of two types on one table would find the other's records missing from its own list.
+        errors.AddRange(_bindings
+            .Where(binding => binding.Postgres is not null)
+            .GroupBy(binding => (binding.Postgres!.ConnectionString, binding.Postgres.Schema, binding.Postgres.Table))
+            .Where(group => group.Count() > 1)
+            .SelectMany(group => group)
+            .Where(binding => binding.Postgres!.GoneAtMost is not null)
+            .Select(binding => HttpErrors.SinkSettingInvalid(binding.JobType, nameof(PostgresSinkOptions.MarkGone),
+                $"needs a table that no other job type writes to, and another one writes to '{binding.Postgres!.Table}' too: the records of one would look gone to the other. Give each its own table")));
         errors.AddRange(_bindings.Where(binding => binding.Http is not null).SelectMany(binding => binding.Http!.Validate(binding.JobType)));
 
         errors.AddRange(_signers

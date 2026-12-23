@@ -6,7 +6,10 @@ namespace SyncLane.Cli.Rehearsal;
 /// <summary>What one world left behind: the records the twin has, and how many of them the table lacks or holds as they were.</summary>
 internal sealed record WorldEnd(int Records, int Changes, int Lost, int Old, int Extra, Hazards Hazards, IReadOnlyList<string> GivenUp)
 {
-    public int Wrong => Lost + Old + Extra;
+    /// <summary>Records the API has that the table said were gone, at any time of the world.</summary>
+    public int Hidden { get; init; }
+
+    public int Wrong => Lost + Old + Extra + Hidden;
 
     public bool IsClean => Wrong == 0;
 }
@@ -76,6 +79,9 @@ internal sealed class RehearsedWorld(HttpRecipe recipe, RehearsalSettings settin
         var current = await StartAsync(twin, clock, cancellationToken);
 
         var hazards = new Hazards();
+        var hidden = new HashSet<string>(StringComparer.Ordinal);
+        using var judged = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var judging = settings.MarkGone ? JudgeMarksAsync(twin, hidden, clock, judged.Token) : Task.CompletedTask;
 
         // Kept to the end with their doors shut, so no later process gets the port a dead one may still knock at.
         var killed = new List<RehearsedProcess>();
@@ -134,7 +140,9 @@ internal sealed class RehearsedWorld(HttpRecipe recipe, RehearsalSettings settin
             await Task.Delay(Settling + 3 * settings.Every, clock, cancellationToken);
 
             var givenUp = await current.GivenUpAsync(cancellationToken);
-            var compared = await CompareAsync(twin, hazards, givenUp, cancellationToken);
+            await judged.CancelAsync();
+            await judging;
+            var compared = await CompareAsync(twin, hazards, givenUp, cancellationToken) with { Hidden = hidden.Count };
             await current.StopAsync();
             return compared;
         }
@@ -193,7 +201,7 @@ internal sealed class RehearsedWorld(HttpRecipe recipe, RehearsalSettings settin
     {
         var held = new Dictionary<string, int>(StringComparer.Ordinal);
         await using (var source = NpgsqlDataSource.Create(database.ConnectionString))
-        await using (var command = source.CreateCommand($"SELECT key, (record ->> '{Twin.VersionField}')::int FROM synclane.{RehearsedProcess.Table}"))
+        await using (var command = source.CreateCommand($"SELECT key, (record ->> '{Twin.VersionField}')::int FROM synclane.{RehearsedProcess.Table}{(settings.MarkGone ? " WHERE gone_at IS NULL" : "")}"))
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
             // Sequential: rows of one data reader.
@@ -205,6 +213,29 @@ internal sealed class RehearsedWorld(HttpRecipe recipe, RehearsalSettings settin
         var lost = truth.Count(record => !held.ContainsKey(record.Id));
         var old = truth.Count(record => held.TryGetValue(record.Id, out var version) && version < record.Version);
         return new WorldEnd(truth.Count, changes, lost, old, held.Count - (truth.Count - lost), hazards + struck, givenUp);
+    }
+
+    /// <summary>
+    /// Looks at the marks all through the world: one that was wrong is taken back when the record is read again, so at the
+    /// end nothing would show of it.
+    /// </summary>
+    private async Task JudgeMarksAsync(Twin twin, HashSet<string> hidden, RehearsalClock clock, CancellationToken cancellationToken)
+    {
+        await using var source = NpgsqlDataSource.Create(database.ConnectionString);
+        try
+        {
+            // Sequential: a polling loop.
+            while (true)
+            {
+                await Task.Delay(settings.Every / 2, clock, cancellationToken);
+                await using var command = source.CreateCommand($"SELECT coalesce(array_agg(key), '{{}}') FROM synclane.{RehearsedProcess.Table} WHERE gone_at IS NOT NULL");
+                hidden.UnionWith(((string[])(await command.ExecuteScalarAsync(cancellationToken))!).Except(twin.Deleted()));
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The world is over.
+        }
     }
 
     private static Task UntilAsync(RehearsalClock clock, DateTimeOffset at, CancellationToken cancellationToken) =>

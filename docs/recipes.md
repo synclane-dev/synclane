@@ -274,7 +274,7 @@ SyncLane creates the table the first time a page arrives, in its own database an
 | `first_seen_at` | When the key first arrived. |
 | `changed_at` | When the record last changed. Writing the same record again does not touch the row. |
 
-Each page is one statement. A page is delivered at least once, since a worker that stops between the write and the cursor save writes it again, so the table is written so that a repeat changes nothing:
+Each page is one statement, or one transaction of a few with `MarkGone`. A page is delivered at least once, since a worker that stops between the write and the cursor save writes it again, so the table is written so that a repeat changes nothing:
 - duplicates within a page are removed first;
 - a row is rewritten only when its record changed;
 - with a version, an older copy never replaces a newer one.
@@ -284,12 +284,42 @@ Each page is one statement. A page is delivered at least once, since a worker th
 | `KeyedBy("$.id")`, or several paths | `$.id`, inferred | What identifies a record. Paths are written `$.name` or `$.parent.name`; several make a composite key. |
 | `KeyedByContent()` | | Keys a record by a hash of its content, written in one canonical form. For records that never change, such as events or ledger lines: a record that changes becomes a new row with each version. |
 | `VersionedBy("$.updated_at")` | none | A number, or an ISO 8601 time; times in different offsets compare as the same moment, never as text. Of two copies the higher version wins; a copy without a version never replaces one with. |
+| `MarkGone()` | off | Marks the records the API's list no longer has: [below](#records-the-list-no-longer-has). |
 | `Schema` | SyncLane's schema | A lower-case identifier. |
 | `ConnectionString` | SyncLane's database | Another database. |
 
 **When no key is named,** `$.id` is used, but only if every record of the page has one that is a string or a number and no two are equal. A guess that could merge two records is never made: otherwise the job stops with `SL5125`, naming the fields of the page that could serve.
 
 **With `CreateSchema` off,** SyncLane does not create the table: run `PostgresSinkSchema.Script(schema, table)` in your own migration. A missing table stops the job with `SL5127`.
+
+#### Records the list no longer has
+
+A list says what is there. It does not say what was deleted, so without more a deleted record stays in your table for good, and nothing fails. For a job type that reads the whole list on each run, a table can tell:
+
+```csharp
+// Declared as queue.Snapshot<HttpRecipeHandler>("products", every: TimeSpan.FromHours(6))
+http.Recipe("products", File.ReadAllText("recipes/products.json"))
+    .WriteToPostgres("shop_products", table => table.MarkGone());
+```
+
+**SyncLane never deletes a row.** It writes the time into `gone_at`, and what follows is yours: `WHERE gone_at IS NULL` gives the records that are there. A record that comes back loses the mark. No extra request is sent.
+
+A record is marked when three runs in a row read the list to its end without it, over at least an hour. So a deletion shows after three runs: with `every: 6 hours`, in 12 to 18 hours. One run is not enough, because a record that changes while the list is read can slip past the reader. In simulated years of hourly runs over 5,000 records, up to 14 records that were still there were missing twice in a row, and none three times.
+
+| What happens | What the table says |
+| --- | --- |
+| A run stops halfway and never ends | Nothing. Only a list read to its end counts. |
+| A run misses more than 20 records and more than 2% of the owner's, or the list is empty | Nothing, and a warning gives both numbers. An API that lost its data for an hour must not empty your table. |
+| You enqueue the job by hand, or call `SyncNowAsync` | Records that are back lose their mark; none gets one. |
+| The links or cursors turn out to hold a page number | Nothing, and a warning says so. |
+
+`MarkGone(atMost: 0.2)` believes a run that misses up to a fifth of the owner's records. Raise it for a list that large parts leave at once, such as open orders, or for one run after you deleted many records yourself. `1` believes every answer, an empty list too.
+
+**What it cannot know.** "Not in the list" is not always "deleted". A permission that was taken away, a filter in the recipe or a list that shows only the last 60 days look the same. That is why the column is called `gone_at`.
+
+**Where it is refused, with `SL5024` at start-up:** paging by `page` or `offset`, where records that move look gone; a recipe with a window, which never reads the whole list; `KeyedByContent()`; and a table that a second job type writes to.
+
+For this the table has two more columns, `missing_since` and `missing_runs`, which show the records in doubt, and there is a small table beside it, `shop_products_reading`, with the keys of the run under way. They are added to a table that has rows without rewriting it. With `CreateSchema` off, run `PostgresSinkSchema.Script(schema, table, markGone: true)`; until then records are written as before and a warning says that none is marked. When you remove `MarkGone`, nothing updates the marks any more, so drop the three columns too.
 
 ### HTTP
 

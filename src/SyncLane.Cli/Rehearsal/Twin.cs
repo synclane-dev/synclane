@@ -35,6 +35,7 @@ internal sealed partial class Twin
     private const double RecordsPerPeriod = 1.3 * LargestPage;
     private const double FailedShare = 0.01;
     private const double SlowShare = 0.001;
+    private const int ShortBy = 10;
     private const string StartHeader = "Rehearsal-Window-Start";
     private const string EndHeader = "Rehearsal-Window-End";
 
@@ -50,6 +51,14 @@ internal sealed partial class Twin
 
     /// <summary>How many records of a page change while the process that holds it is frozen.</summary>
     public const int Outdated = 8;
+
+    /// <summary>Of the runs of a list that is read whole, one in so many finds records deleted, comes incomplete, or misses a record that comes back later.</summary>
+    private const int RunsPerDeletion = 4;
+    private const int RunsPerShortList = 12;
+    private const int RunsPerAbsence = 10;
+
+    /// <summary>The runs an API that lost its data for a while answers with an empty list.</summary>
+    private static readonly Range EmptyRuns = 40..46;
 
     private readonly HttpRecipe _recipe;
     private readonly RehearsalSettings _settings;
@@ -75,6 +84,10 @@ internal sealed partial class Twin
     private readonly Dictionary<Reading, int> _reading = [];
     private int _runs;
     private int _movedInRun;
+    private Shortness _short;
+    private int _deletions;
+    private int _shortLists;
+    private int _absences;
     private int _steps;
     private DateTimeOffset _nextStep;
     private DateTimeOffset _answered;
@@ -170,7 +183,10 @@ internal sealed partial class Twin
         {
             _standsUntil = default;
             LiveUntil(_clock.GetUtcNow());
-            return (_records.Truth, _records.Changes, new Hazards { MovedPages = _movedPages, LateChanges = _lateChanges });
+            return (_records.Truth, _records.Changes, new Hazards
+            {
+                MovedPages = _movedPages, LateChanges = _lateChanges, Deletions = _deletions, ShortLists = _shortLists, Absences = _absences
+            });
         }
     }
 
@@ -215,7 +231,7 @@ internal sealed partial class Twin
 
         var byCursor = byLink || paging?.Type == PaginationType.Cursor;
         if (!_settings.HasWindow && skip == 0 && !(byCursor && place is not null))
-            _runs++;
+            BeginRun(now);
 
         var window = new Reading(from, to, _runs);
         var byTime = paging?.Type == PaginationType.ChangeTime;
@@ -227,6 +243,13 @@ internal sealed partial class Twin
 
         var first = FirstListed(window, now);
         var records = _records.Find(from, to, skip, size + 1, now);
+        if (_short == Shortness.Empty)
+            records.Clear();
+        else if (_short == Shortness.FirstPage && records.Count > size)
+            records.RemoveAt(size);
+        else if (_short == Shortness.LastRecords && records.Count is > ShortBy and <= LargestPage)
+            records.RemoveRange(records.Count - ShortBy, ShortBy);
+
         var next = records.Count > size ? records[^1] : null;
         var more = next is not null;
         if (more)
@@ -275,6 +298,46 @@ internal sealed partial class Twin
             response.Headers.TryAddWithoutValidation("Link", $"<{NextUrl(request.RequestUri!, records[^1])}>; rel=\"next\"");
 
         return (response, records);
+    }
+
+    /// <summary>A list that is read whole is asked for from its first page, and what is meant for this reading of it happens.</summary>
+    private void BeginRun(DateTimeOffset now)
+    {
+        _runs++;
+        _short = Shortness.None;
+
+        // Time for a table to see the last deletion in enough runs before the world ends.
+        if (now >= _ends - TimeSpan.FromHours(1) - 6 * _settings.Every)
+            return;
+
+        if (_trouble.HasFlag(Trouble.Deletions) && _runs % RunsPerDeletion == 0 && _records.Any(_world) is { } deleted)
+        {
+            _records.Delete(deleted);
+            _deletions++;
+        }
+
+        if (_trouble.HasFlag(Trouble.Absences) && _runs % RunsPerAbsence == 5 && _records.Any(_world) is { } absent)
+        {
+            _records.Hide(absent, now + 1.5 * _settings.Every);
+            _absences++;
+        }
+
+        if (!_trouble.HasFlag(Trouble.ShortLists))
+            return;
+
+        if (_runs >= EmptyRuns.Start.Value && _runs < EmptyRuns.End.Value)
+            _short = Shortness.Empty;
+        else if (_runs % RunsPerShortList == 7)
+            _short = (Shortness)(1 + _shortLists % 3);
+
+        _shortLists += _short == Shortness.None ? 0 : 1;
+    }
+
+    /// <summary>The ids of the records deleted so far.</summary>
+    public HashSet<string> Deleted()
+    {
+        lock (_gate)
+            return _records.Deleted;
     }
 
     /// <summary>The window whose last page this request goes on from, or else the request's own: by change time, each page has a start of its own.</summary>
@@ -454,6 +517,15 @@ internal sealed partial class Twin
 
     [GeneratedRegex("^(https?://)[^/?#]+")]
     private static partial Regex Host();
+
+    /// <summary>What is missing from a list that comes incomplete.</summary>
+    private enum Shortness
+    {
+        None,
+        Empty,
+        FirstPage,
+        LastRecords
+    }
 
     /// <summary>One reading of the list: a window, or one run of a recipe that has none.</summary>
     private readonly record struct Reading(DateTimeOffset From, DateTimeOffset To, int Run);

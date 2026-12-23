@@ -36,6 +36,7 @@ internal sealed partial class RecipeCheck(IEnumerable<SyncLaneOptions> engine, R
         WarnOfHistoryReadForward(declared.Select(type => (type.Queue, type.Description)));
         WarnOfNumberedWindows(declared.Select(type => (type.Queue, type.Description)));
         WarnOfLateChanges(declared.Select(type => (type.Queue, type.Description)));
+        WarnOfMarksNeverMade(declared.Select(type => (type.Queue, type.Description)));
         return Task.CompletedTask;
     }
 
@@ -84,6 +85,16 @@ internal sealed partial class RecipeCheck(IEnumerable<SyncLaneOptions> engine, R
         }
     }
 
+    /// <summary>Only a run that is planned again and again and reads the whole list can say that a record is gone.</summary>
+    private void WarnOfMarksNeverMade(IEnumerable<(string Queue, JobTypeDescription Type)> declared)
+    {
+        foreach (var (queue, type) in declared)
+        {
+            if (type is not { Every: not null, Overlap: null } && recipes.TryGet(type.Name, out var binding) && binding.Postgres?.GoneAtMost is not null)
+                LogMarksNeverMade(type.Name, queue);
+        }
+    }
+
     private IEnumerable<SyncError> BudgetsMissing(SyncLaneOptions options)
     {
         var budgets = options.DescribeBudgets().Select(budget => budget.Name).ToHashSet(StringComparer.Ordinal);
@@ -107,6 +118,9 @@ internal sealed partial class RecipeCheck(IEnumerable<SyncLaneOptions> engine, R
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Job type {JobType} on queue {Queue} pages by number or offset over windows whose overlap, {Overlap}, is shorter than every, {Every}. A record that changes while a window is read moves the records after it up a place, and one of them can be skipped for good. Set overlap to at least {Every} in Windowed(...), so each record is read by two windows.")]
     private partial void LogNumberedWindow(string jobType, string queue, TimeSpan overlap, TimeSpan every);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Job type {JobType} on queue {Queue} has a table with MarkGone, but it is not declared as a Snapshot with every, so no run reads the whole list again and nothing is ever marked as gone. Declare it with Snapshot(..., every: ...), or remove MarkGone.")]
+    private partial void LogMarksNeverMade(string jobType, string queue);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Job type {JobType} on queue {Queue} reads a list in which a change can take {LateBy} to show up, as its recipe's window.lateBy says, but its windows overlap by {Overlap}. A change that shows up after the window it belongs to was read is never read, unless it changes again. Set overlap to at least {LateBy} in Windowed(...).")]
     private partial void LogLateChanges(string jobType, string queue, TimeSpan lateBy, TimeSpan overlap);

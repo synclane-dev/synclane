@@ -145,6 +145,27 @@ public class RecipeCheckTests
         Assert.Empty(logs.Lines);
     }
 
+    [Theory]
+    [InlineData("every", false)]
+    [InlineData("once", true)]
+    [InlineData("windowed", true)]
+    public async Task A_table_that_marks_what_is_gone_without_a_run_that_could_is_a_warning(string declared, bool warned)
+    {
+        var options = new SyncLaneOptions().AddQueue("shops", queue => _ = declared switch
+        {
+            "every" => queue.Snapshot<HttpRecipeHandler>("orders", every: TimeSpan.FromHours(1)),
+            "once" => queue.Snapshot<HttpRecipeHandler>("orders"),
+            _ => queue.Windowed<HttpRecipeHandler>("orders", TimeSpan.FromDays(30), TimeSpan.FromDays(7), every: TimeSpan.FromHours(1))
+        });
+        var http = new HttpSourceOptions();
+        http.Recipe("orders", """{ "name": "test/orders", "request": { "url": "https://api.example.com/orders" } }""").WriteToPostgres("orders", table => table.MarkGone());
+        var logs = new LogLines();
+
+        await new RecipeCheck([options], new RecipeRegistry(http.Bindings), logs.For<RecipeCheck>()).StartingAsync(CancellationToken.None);
+
+        Assert.Equal(warned ? 1 : 0, logs.Lines.Count(line => line.Level == LogLevel.Warning && line.Text.Contains("MarkGone", StringComparison.Ordinal)));
+    }
+
     [Fact]
     public async Task Without_the_engine_registered_there_is_nothing_to_compare()
     {

@@ -125,6 +125,8 @@ internal sealed class RehearsedProcess : IAsyncDisposable
             table.KeyedBy(settings.KeyedBy);
             if (settings.VersionedBy is { } version)
                 table.VersionedBy(version);
+            if (settings.MarkGone)
+                table.MarkGone();
         }));
         services.AddHttpClient(HttpSource.ClientName).ConfigurePrimaryHttpMessageHandler(() => new TwinNetwork(twin, time, clock));
         return services.BuildServiceProvider();

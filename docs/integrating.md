@@ -278,6 +278,8 @@ builder.Services.AddSyncLaneHttp(http =>
 
 `WriteToPostgres` creates the table and upserts one row per owner and record. For the project's own tables, implement `IRecordSink` (one method, `WriteAsync(RecordPage page, ...)`), upsert there, and register it with `.WriteTo<OrderSink>()` instead.
 
+A record the API deletes stays in the table, and nothing fails. For a resource read as a full list (`Snapshot` in [step 5](#step-5-declare-the-queue)) that pages by a cursor or not at all, write `table => table.MarkGone()`: a record that three runs in a row did not find gets the time in `gone_at`, its row stays, and every query that wants only the records that are there adds `WHERE gone_at IS NULL`. It is refused at start-up where it could not be right ([Records the list no longer has](recipes.md#records-the-list-no-longer-has)). For a resource read by time range there is no such mark: use what the API offers, such as a status field or a webhook, and write down what the project does today about deleted records.
+
 **Done when** `synclane test Sync/Recipes/orders.jsonc` reads two pages and the application starts without a recipe error.
 
 ### Step 5. Declare the queue
@@ -300,7 +302,7 @@ builder.Services.AddSyncLane(builder.Configuration.GetSection("SyncLane"), lane 
 - A new queue's name starts with the application's name, so it cannot meet another application's on the schema. A queue that already runs keeps its name.
 - `Windowed`: history in slices back to `horizon`, newest first, then one job per `every` from where the data ends.
 - `overlap`: each recurring window starts this much before the last one ended. It catches records that appear late with an older date, so set it to at least the delay the API's documentation states (a recipe with `window.lateBy` logs a warning at start-up when it is shorter), and, when the API pages by number or offset, records that were skipped because others changed while the window was read: a record that leaves its place moves every later one up, and the next page starts a record late. For such an API, set `overlap` to at least `every`, so each record is read by two windows, even after a window that started late and so covered more than a period; a recipe that pages by number over windows with less logs a warning at start-up that says so. History needs no overlap: a recipe that sends `{{window.end}}` reads what is read only once from the last page to the first, which skips nothing. Set `"order": "forward"` in its `pagination` only in the cases [Pagination](recipes.md#pagination) names.
-- `Snapshot`: one job that reads everything, then one per `every`.
+- `Snapshot`: one job that reads everything, then one per `every`. Its table can mark what the list no longer has ([step 4b](#step-4b-a-recipe)).
 - `Handle`: never planned; runs only when enqueued.
 - Each job type is a handler ([step 4a](#step-4a-a-handler)) or a recipe ([step 4b](#step-4b-a-recipe)), never both. A recipe's job type is declared with `HttpRecipeHandler` and has the recipe's name: `.Windowed<HttpRecipeHandler>("orders", ...)` for `http.Recipe("orders", ...)`.
 - Types run in the order they are declared, within a priority.
@@ -599,6 +601,7 @@ The gates of [section 5](#5-prove-it), shorter: the project's tests pass unchang
 | An owner key that can change, such as a name | The owner's history loads again under the new key. | A stable id; the name goes in `JobOwner.Name`. |
 | An owner source whose filter leaves out an account that is still connected | Its data stands still and nothing fails. | `ListedAt` of `GetFreshnessAsync` says when the source last returned it ([step 10](#step-10-accounts-that-disconnect-or-leave)). |
 | Raising `Concurrency` because data gets later | When the API has become slow, it gets more requests at once and the cause stays. | First compare the time per page with last week's: `GetVolumeAsync` with `ByType` ([Watching it run](monitoring.md)). Raise `Concurrency` when pages take as long as before. |
+| Taking every row of a destination table for a record the API still has | Deleted records stay in the table and are counted, shown or billed. Nothing fails. | `MarkGone()` for a full list, and `WHERE gone_at IS NULL` in the queries ([step 4b](#step-4b-a-recipe)). |
 | Inserting records | A page that runs twice duplicates them. | Upsert by the record's id. |
 | `overlap` shorter than the delay the API's documentation states for changes to show up | A change that appears after its window was read is never read, unless it changes again. Nothing fails; the record stays old. | `overlap` at least the delay, and the delay in the recipe's `window.lateBy`. |
 | `overlap` shorter than `every` on an API that pages by number or offset | A record that changes while a window is read moves the later ones up, and one is skipped for good. Nothing fails. | `overlap` at least `every`. |
@@ -634,6 +637,7 @@ The gates of [section 5](#5-prove-it), shorter: the project's tests pass unchang
 - [ ] Owner keys are stable; owners that share a limit share a lane and a budget key.
 - [ ] Every write is an upsert; a page run twice changes nothing.
 - [ ] `overlap` covers the delay the API's documentation states for changes to show up, and the recipe says it in `window.lateBy`.
+- [ ] For every resource it is written down what happens to records the API deletes; full lists use `MarkGone()`, and their queries leave out rows with `gone_at`.
 - [ ] Every recipe passed `synclane rehearse` with the settings it is declared with.
 - [ ] Each handler returns after one page, uses the job's window and cursor, and throws the right exception for `429` and revoked access.
 - [ ] Budgets are declared in every process that calls the API.
