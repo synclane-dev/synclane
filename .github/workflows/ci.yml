@@ -56,12 +56,52 @@ jobs:
       - name: Build
         run: dotnet build --configuration Release
 
+      # The rehearsals have a job of their own, below.
       - name: Test
-        run: dotnet test --configuration Release --no-build
+        run: dotnet test --configuration Release --no-build --filter "FullyQualifiedName!~RehearsalTests"
 
-  # Many installations reach PostgreSQL through PgBouncer in transaction mode. Every test runs through it here, except the
-  # ones that listen for changes, which a pooler in that mode cannot carry: they go straight to the server, as
-  # ListenConnectionString does in production.
+  # Whole weeks of a rehearsed application, one at a time because its clock waits until nothing in the process works: most
+  # of the time of a test run. Once is enough. They connect past PgBouncer, and what a PostgreSQL release could change is
+  # the SQL, which the other tests run on every one of them. A release runs them again, on PostgreSQL 17.
+  rehearsals:
+    name: Rehearsals
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: synclane_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 30
+
+    env:
+      SYNCLANE_TEST_DB: Host=localhost;Username=postgres;Database=synclane_test
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Build
+        run: dotnet build --configuration Release
+
+      # A filter that matches nothing, after a rename, must not pass.
+      - name: Test
+        run: dotnet test --configuration Release --no-build --filter "FullyQualifiedName~RehearsalTests" -- RunConfiguration.TreatNoTestsAsError=true
+
+  # Many installations reach PostgreSQL through PgBouncer in transaction mode. Every test but the rehearsals runs through
+  # it here, except the ones that listen for changes, which a pooler in that mode cannot carry: they go straight to the
+  # server, as ListenConnectionString does in production.
   pooler:
     name: Through PgBouncer
     runs-on: ubuntu-latest
@@ -127,7 +167,7 @@ jobs:
         run: dotnet build --configuration Release
 
       - name: Test
-        run: dotnet test --configuration Release --no-build
+        run: dotnet test --configuration Release --no-build --filter "FullyQualifiedName!~RehearsalTests"
 
       - name: PgBouncer's log
         if: failure()
