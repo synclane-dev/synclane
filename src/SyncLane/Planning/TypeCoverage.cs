@@ -35,6 +35,9 @@ internal sealed record TypeCoverage(
     /// <summary>The oldest start of the recurring windows that are not completed, given-up ones included.</summary>
     public DateTimeOffset? OpenRecurringFrom { get; init; }
 
+    /// <summary>The newest end of the slices of history still to load. What lies before it is on its way, not missing.</summary>
+    public DateTimeOffset? OpenHistoryTo { get; init; }
+
     /// <summary>Where the second look stands. <c>null</c> until the first planning round of a type that takes one.</summary>
     public LookState? Look { get; init; }
 }

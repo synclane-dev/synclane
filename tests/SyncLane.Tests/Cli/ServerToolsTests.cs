@@ -214,13 +214,27 @@ public sealed class ServerToolsTests
     [Theory]
     [InlineData("""{ "finished": true, "records": 120, "missing": 3, "outdated": 1 }""", "read a second time up to 2026-12-14 00:00 UTC (12 h ago), 120 records, 3 of them missing before and 1 outdated.")]
     [InlineData("""{ "finished": true, "records": 120 }""", "120 records, not known how many were missing.")]
-    [InlineData("""{ "finished": true, "records": 0, "missing": 0 }""", "which returned no records and so confirms nothing.")]
+    [InlineData("""{ "finished": true, "records": 0, "missing": 0 }""", "no records, which confirms nothing.")]
     [InlineData("""{ "finished": false, "records": 5, "missing": 0, "outdated": 0 }""", "being read a second time, so far up to")]
     [InlineData("null", "no job is open.")]
     public async Task An_owner_s_second_look_says_no_more_than_it_knows(string look, string expected)
     {
         _api.Answer("freshness?owner=7", Page($$"""
             { "queue": "shop.stores", "owner": "7", "type": "orders", "lastLook": {{look.Replace("{ ", "{ \"lookedTo\": \"2026-12-14T00:00:00+00:00\", ", StringComparison.Ordinal)}} }
+            """));
+
+        Assert.Contains(expected, await Tools().OwnerAsync("7"));
+    }
+
+    [Theory]
+    [InlineData("""{ "records": 0, "missing": 0 }""", "from 2026-12-07 12:00 UTC (7 days ago) on waits to be planned.")]
+    [InlineData("""{ "to": "2026-12-14T11:00:00+00:00", "records": 40, "missing": 2, "outdated": 0 }""", "on is still under way, so far: 40 records, 2 of them missing before and 0 outdated.")]
+    [InlineData("""{ "to": "2026-12-14T11:00:00+00:00", "finished": true, "records": 90, "missing": 2, "outdated": 1 }""", "on is done: 90 records, 2 of them missing before and 1 outdated.")]
+    public async Task A_look_somebody_asked_for_says_how_far_it_is(string look, string expected)
+    {
+        _api.Answer("freshness?owner=7", Page($$"""
+            { "queue": "shop.stores", "owner": "7", "type": "orders",
+              "lastVerification": {{look.Replace("{ ", "{ \"askedAt\": \"2026-12-14T11:50:00+00:00\", \"from\": \"2026-12-07T12:00:00+00:00\", ", StringComparison.Ordinal)}} }
             """));
 
         Assert.Contains(expected, await Tools().OwnerAsync("7"));

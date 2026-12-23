@@ -11,7 +11,7 @@ app.MapSyncLane("/synclane").RequireAuthorization("ops");
 | Method | Path | What it answers |
 | --- | --- | --- |
 | GET | `/overview` | One line per queue: open jobs by state, how long the longest waiting due job waits, owners, instances, the last day |
-| GET | `/freshness?queue=&owner=&search=&limit=&cursor=` | Owners ranked by how old their completed data is, with the job that explains it, when the owner source last returned them and what the latest second look found (`lastLook`); `search` finds owners by name or key |
+| GET | `/freshness?queue=&owner=&search=&limit=&cursor=` | Owners ranked by how old their completed data is, with the job that explains it, when the owner source last returned them and what the latest second look found (`lastLook`, and `lastVerification` for one that was asked for); `search` finds owners by name or key |
 | GET | `/freshness/owners?queues=&search=&show=&staleAfter=&limit=&cursor=&includeTotal=` | The same, grouped by owner across the queues named (repeat `queues`), stalest owner first, so a page never cuts an owner in half; `show` is `all`, `attention`, `stale` or `paused`, `staleAfter` as `1.00:00:00`; `includeTotal=true` counts the owners into `total` |
 | GET | `/problems?queue=` | Failing and abandoned jobs grouped by error code, and job types whose records keep missing from their first reading (`SL4004`) |
 | GET | `/budgets?budget=&search=&includeTotal=&limit=&cursor=` | Rate budgets: learned rate, pause, last refusal; `search` finds budgets by name or key; `includeTotal=true` adds `total`, the number of matching buckets |
@@ -37,6 +37,7 @@ app.MapSyncLane("/synclane").RequireAuthorization("ops");
 | POST | `/switch?application=&role=&workers=&planner=&reason=` | Turn an application's workers and planner on or off without a deploy; leave `workers` or `planner` out to follow its settings |
 | POST | `/switch/listen?application=&role=&listen=&reason=` | Turn an application's listening connections on or off without a deploy; leave `listen` out to follow its settings. The workers and the planner keep their switch |
 | POST | `/sync-now?queue=&owner=&type=` | Fetch an owner's new data now, for example on a webhook; a burst of calls is one fetch |
+| POST | `/verify?queue=&owner=&type=&from=` | Read an owner's last seven days again, or since `from`, and store what was missing; `lastVerification` of `/freshness` has the result |
 
 Safe by default:
 - Until the group requires authorization, the endpoints answer only requests from the same machine. A request that came through a proxy (`X-Forwarded-For` and the like) does not count as local.

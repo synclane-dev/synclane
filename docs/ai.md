@@ -130,7 +130,7 @@ If you paste a curl with the token in it into the conversation, the assistant's 
 | Tool | What it answers |
 | --- | --- |
 | `synclane_status` | What is wrong now: queues nobody works on or plans, due jobs the workers do not keep up with, pages that take far longer than before, pauses, failures by error code with cause and fix, job types whose records keep missing from their first reading, processes that died, a clean-up that does not run. |
-| `synclane_owner` | Why one owner's data is missing or old: how far it reaches per job type, the job that holds it back, pauses, whether the application still lists the owner, what the latest second look found (`verify`), pages that take far longer than before, its history load and its rate budget. Takes the owner's key, or part of its key or name. |
+| `synclane_owner` | Why one owner's data is missing or old: how far it reaches per job type, the job that holds it back, pauses, whether the application still lists the owner, what the latest second look found (`verify`) and the latest one somebody asked for, pages that take far longer than before, its history load and its rate budget. Takes the owner's key, or part of its key or name. |
 | `synclane_jobs` | Which jobs fail, are deferred or were given up, newest first, each with its error code, cause and fix, its attempts and what it covers. Or the jobs of one status, such as `running`, or `completed` with how long each took; by queue, owner or job type. |
 | `synclane_activity` | What changed: completed jobs, records and failures of the last 24 hours against the seven days before, the time per page of the last two hours against those days, and what operators did, such as pauses, requeues and switches. |
 

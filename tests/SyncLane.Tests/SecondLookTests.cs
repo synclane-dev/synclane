@@ -128,11 +128,15 @@ public class SecondLookTests : PostgresTest
         Assert.Equal(dead.Id, (await LeaseAsync("other", Noon.AddMinutes(2)))!.Id);
     }
 
-    [PostgresFact]
-    public async Task A_long_look_lets_new_data_of_its_owner_go_first_between_two_pages()
+    [PostgresTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_long_look_lets_new_data_of_its_owner_go_first_between_two_pages(bool asked)
     {
         var time = new Pages(Noon);
-        await EnqueueAsync(Noon, LookJob("a"));
+        await EnqueueAsync(Noon, asked
+            ? LookJob("a") with { DedupKey = $"{SecondLook.AskedPrefix}1/2026-03-08T12:00:00Z", Priority = Priorities.Of(JobPriority.Normal, 0) }
+            : LookJob("a"));
         var look = (await LeaseAsync(Worker, Noon))!;
         await EnqueueAsync(Noon, Planned("a", key: "recurring:1", mode: JobMode.Recurring, windowStart: Noon.AddHours(-1), windowEnd: Noon));
         var handler = new ScriptedHandler((job, _) =>
@@ -236,11 +240,133 @@ public class SecondLookTests : PostgresTest
         Assert.Equal((false, 7L, (long?)2, (long?)1), (going.Finished, going.Records, going.Missing, going.Outdated));
     }
 
+    /// <summary>
+    /// What the call is for: the API answered with empty lists this morning, a customer misses a record, and the daily
+    /// look comes tomorrow.
+    /// </summary>
+    [PostgresFact]
+    public async Task A_look_somebody_asks_for_brings_this_morning_s_records_and_leaves_the_daily_look_alone()
+    {
+        var api = new LateList(_clock, TimeSpan.Zero) { EmptyFrom = Day.AddDays(3).AddHours(8), EmptyTo = Day.AddDays(3).AddHours(11) };
+        await LiveUntilAsync(Day.AddDays(3).AddHours(14), api.Handler);
+        var daily = await DailyAsync();
+        var counted = (await DaysAsync()).Sum(day => day.Looks);
+
+        var asked = (await VerifyAsync(by: "ayse")).GetValueOrThrow();
+        Assert.Equal((_clock.GetUtcNow(), _clock.GetUtcNow().AddDays(-7), (DateTimeOffset?)null, false), (asked.AskedAt, asked.From, asked.To, asked.Finished));
+        await LiveUntilAsync(Day.AddDays(3).AddHours(15), api.Handler);
+
+        var found = (await FreshnessAsync()).LastVerification!;
+        Assert.True(found.Finished);
+        // Three windows were empty; each next one, once the API answered again, brought back its last five minutes.
+        Assert.InRange(found.Missing!.Value, 15, 18);
+        Assert.Equal(Day.AddDays(3).AddHours(13).AddMinutes(-5), found.To);
+        Assert.Equal(0, api.LackingBefore(Day.AddDays(3).AddHours(12)));
+        Assert.All((await LooksAsync()).Where(look => SecondLook.IsAsked(look.DedupKey!)), look =>
+            Assert.Equal(("ayse", JobPriority.Normal, JobStatus.Completed), (look.RequestedBy, look.PriorityLevel, look.Status)));
+        Assert.Equal((daily, counted), (await DailyAsync(), (await DaysAsync()).Sum(day => day.Looks)));
+        Assert.Contains((await Monitor().GetActionsAsync(new ActionQuery())).Items, action => (action.Action, action.By, action.Target) == ("verify", "ayse", "orders"));
+    }
+
+    [PostgresFact]
+    public async Task While_a_look_is_under_way_another_call_returns_it_and_afterwards_a_new_one_begins()
+    {
+        await LiveUntilAsync(Day.AddDays(1));
+
+        var calls = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => VerifyAsync()));
+        Assert.Single(calls.Select(call => call.GetValueOrThrow().AskedAt).Distinct());
+
+        var queue = Orders(every: Hour);
+        await new QueuePlanner(Store, _clock).PlanAsync(queue, [Owner], CancellationToken.None);
+        var planned = (await VerifyAsync(Day)).GetValueOrThrow();
+        Assert.Equal((calls[0].Value!.AskedAt, false), (planned.AskedAt, planned.Finished));
+        Assert.NotNull(planned.To);
+
+        await LiveUntilAsync(Day.AddDays(1).AddHours(1));
+        Assert.True((await FreshnessAsync()).LastVerification!.Finished);
+        Assert.NotEqual(planned.AskedAt, (await VerifyAsync()).GetValueOrThrow().AskedAt);
+        Assert.Single((await Monitor().GetActionsAsync(new ActionQuery { Limit = 1 })).Items);
+    }
+
+    /// <summary>A record of a slice of history that has not been read is on its way, and must not be told as missing.</summary>
+    [PostgresFact]
+    public async Task A_look_waits_for_the_history_it_covers()
+    {
+        await LiveUntilAsync(Day.AddDays(1));
+        await ExecuteAsync($"UPDATE {Schema}.jobs SET status = 'failed', completed_at = NULL, next_run_at = '{Day.AddDays(9):O}' WHERE mode = 'initial'");
+
+        await VerifyAsync();
+        await LiveUntilAsync(Day.AddDays(1).AddHours(3));
+        Assert.Null((await FreshnessAsync()).LastVerification!.To);
+
+        await ExecuteAsync($"UPDATE {Schema}.jobs SET next_run_at = '{_clock.GetUtcNow():O}' WHERE mode = 'initial'");
+        await LiveUntilAsync(Day.AddDays(1).AddHours(6));
+        Assert.True((await FreshnessAsync()).LastVerification!.Finished);
+    }
+
+    [PostgresFact]
+    public async Task A_look_with_a_job_that_was_given_up_never_reads_as_finished_and_its_leftovers_do_not_count_in_the_next()
+    {
+        await LiveUntilAsync(Day.AddDays(1));
+        await VerifyAsync();
+        await LiveUntilAsync(Day.AddDays(1).AddHours(1), new ScriptedHandler((job, _) => job.IsVerification
+            ? throw new JobAbandonedException("no")
+            : Task.FromResult(new JobPage(null, 10))));
+
+        Assert.False((await FreshnessAsync()).LastVerification!.Finished);
+        var leftover = (await LooksAsync()).First(look => look.Status == JobStatus.Abandoned);
+
+        await VerifyAsync();
+        await LiveUntilAsync(Day.AddDays(1).AddHours(2));
+        var second = (await FreshnessAsync()).LastVerification!;
+        Assert.True(second.Finished);
+
+        await Monitor().RequeueJobAsync(leftover.Id);
+        await LiveUntilAsync(Day.AddDays(1).AddHours(3));
+        Assert.Equal(JobStatus.Completed, (await JobAsync(leftover.Id)).Status);
+        Assert.Equal(second, (await FreshnessAsync()).LastVerification);
+    }
+
+    [PostgresFact]
+    public async Task A_look_somebody_asked_for_that_is_stuck_does_not_stop_the_daily_ones()
+    {
+        await LiveUntilAsync(Day.AddDays(1));
+        await VerifyAsync();
+        await new QueuePlanner(Store, _clock).PlanAsync(Orders(every: Hour), [Owner], CancellationToken.None);
+        await ExecuteAsync($"UPDATE {Schema}.jobs SET status = 'failed', next_run_at = '{Day.AddDays(9):O}' WHERE dedup_key LIKE '{SecondLook.AskedPrefix}%'");
+
+        await LiveUntilAsync(Day.AddDays(3));
+
+        Assert.False((await FreshnessAsync()).LastVerification!.Finished);
+        Assert.Equal(Day.AddDays(2), (await FreshnessAsync()).LastLook!.LookedTo);
+    }
+
+    [PostgresFact]
+    public async Task A_look_that_cannot_be_made_says_why()
+    {
+        await LiveUntilAsync(Day.AddDays(1));
+        await ExecuteAsync($"INSERT INTO {Schema}.coverage (queue, owner, type) VALUES ('{Queue}', 'store-1', 'products')");
+        var now = _clock.GetUtcNow();
+
+        Assert.Equal(SyncErrorCodes.OwnerTypeNotPlanned, (await Monitor().VerifyAsync(Queue, "nobody", "orders")).Error!.Code);
+        Assert.Equal(SyncErrorCodes.TypeNotVerified, (await Monitor().VerifyAsync(Queue, "store-1", "products")).Error!.Code);
+        Assert.Equal(SyncErrorCodes.VerifyFromInvalid, (await VerifyAsync(now)).Error!.Code);
+        Assert.Equal(SyncErrorCodes.VerifyFromInvalid, (await VerifyAsync(now.AddDays(-31))).Error!.Code);
+        Assert.Null((await FreshnessAsync("orders")).LastVerification);
+        Assert.True((await VerifyAsync(now.AddDays(-30).AddMinutes(-1))).Succeeded);
+    }
+
+    private Task<SyncResult<Verification>> VerifyAsync(DateTimeOffset? from = null, string? by = null) => Monitor().VerifyAsync(Queue, Owner.Key, "orders", from, by);
+
+    private Task<string?> DailyAsync() => ScalarAsync<string>(
+        $"SELECT concat_ws('|', seen_to, looked_to, small, day, looked_at, records, missing, outdated) FROM {Schema}.looks");
+
     private ISyncLaneMonitor Monitor() => MonitorTests.MonitorFor(Store, Schema, _clock);
 
     private async Task<IReadOnlyList<ProblemGroup>> ProblemsAsync() => (await Monitor().GetProblemsAsync()).GetValueOrThrow();
 
-    private async Task<OwnerFreshness> FreshnessAsync() => Assert.Single((await Monitor().GetFreshnessAsync(new FreshnessQuery())).Items);
+    private async Task<OwnerFreshness> FreshnessAsync(string type = "orders") =>
+        Assert.Single((await Monitor().GetFreshnessAsync(new FreshnessQuery())).Items, row => row.Type == type);
 
     private async Task<IReadOnlyList<VolumeBucket>> DaysAsync() =>
         (await Monitor().GetVolumeAsync(new VolumeQuery { From = Day, Unit = VolumeUnit.Day })).GetValueOrThrow();
@@ -263,6 +389,10 @@ public class SecondLookTests : PostgresTest
         public int Shown => (int)((clock.GetUtcNow().AddDays(-2) - Begin) / Between);
 
         public int Stored => _stored.Count(at => at >= Begin && at < clock.GetUtcNow().AddDays(-2));
+
+        /// <summary>Changes since the day began that are not in the table.</summary>
+        public int LackingBefore(DateTimeOffset end) =>
+            Enumerable.Range(0, (int)((end - Begin) / Between)).Count(n => !_stored.Contains(Begin + n * Between));
 
         public ScriptedHandler Handler => new((job, _) =>
         {

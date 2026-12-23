@@ -33,6 +33,7 @@ internal static class Migrations
         new(24, "fair lease order", FairLeaseOrder),
         new(25, "second looks", SecondLooks),
         new(26, "what looks found", LooksFound),
+        new(27, "asked looks", AskedLooks),
     ];
 
     public static int Latest => All[^1].Version;
@@ -613,5 +614,24 @@ internal static class Migrations
             ADD COLUMN IF NOT EXISTS looks    integer NOT NULL DEFAULT 0,
             ADD COLUMN IF NOT EXISTS missing  bigint,
             ADD COLUMN IF NOT EXISTS outdated bigint;
+        """;
+
+    /// <summary>
+    /// The latest look somebody asked for, beside the daily one of the same owner and type: what was asked, how far the
+    /// planner made it reach (<c>asked_to</c>, empty until it did), how many of its jobs are done, and what they found.
+    /// The daily look keeps its own columns, so an answer to a person never moves where it goes on.
+    /// </summary>
+    private static string AskedLooks(string schema) =>
+        $"""
+        ALTER TABLE {schema}.{JobSql.LooksTableName}
+            ADD COLUMN IF NOT EXISTS asked_at       timestamptz,
+            ADD COLUMN IF NOT EXISTS asked_by       text,
+            ADD COLUMN IF NOT EXISTS asked_from     timestamptz,
+            ADD COLUMN IF NOT EXISTS asked_to       timestamptz,
+            ADD COLUMN IF NOT EXISTS asked_jobs     integer NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS asked_done     integer NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS asked_records  bigint  NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS asked_missing  bigint,
+            ADD COLUMN IF NOT EXISTS asked_outdated bigint;
         """;
 }

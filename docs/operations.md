@@ -100,9 +100,10 @@ ORDER BY budget, rate;
 | `RestartJobAsync(id)` | Runs one job again from its first page, a completed one too, for a window whose data has to be fetched again. |
 | `RequeueByCodeAsync(queue, code)` | Requeues every failing, deferred and abandoned job of the queue with that error code, after you fixed the cause. |
 | `SyncNowAsync(queue, owner, type)` | Fetches the owner's new data now, from where its completed data reaches, at high priority. While that job waits, later calls stretch it to now instead of adding jobs, so a webhook storm is one fetch. A type without windows is fetched whole. The planner's own jobs are not touched. |
+| `VerifyAsync(queue, owner, type, from?)` | Reads the owner's last seven days again, or from `from` on, at most 30 days, stores what the destination lacks and counts it: for a customer who says a record is missing. For types declared with [`verify`](planning.md#a-second-look-at-finished-days). The result is `LastVerification` of `GetFreshnessAsync`. |
 | `PrioritizeOwnerAsync(queue, owner)` | Moves the owner's waiting jobs ahead of every other owner's, urgent jobs excepted, keeping its own order of levels and types. Jobs created later get the owner's usual priority; to keep it ahead, give it a `JobOwner.Priority`. |
 
-Apart from the pause, none of them touches a running job. A call about one job that cannot act says why (`SL3008`, `SL3102`); the others return how many jobs they changed.
+Apart from the pause, none of them touches a running job. A call about one job that cannot act says why (`SL3008`, `SL3102`); `VerifyAsync` returns the look, new or already under way; the others return how many jobs they changed.
 
 Every one of them is written to the `actions` table with who asked (`by`, which the HTTP endpoints fill in from the signed-in user), why, and how many jobs it changed. `GetActionsAsync` lists them, newest first, for 400 days. `GetPausesAsync` lists the pauses in force; `GetOverviewAsync` and `GetFreshnessAsync` show them too. `GetBudgetLimitsAsync` lists the budget limits in force, and `GetBudgetsAsync` shows on each key the limit it obeys.
 

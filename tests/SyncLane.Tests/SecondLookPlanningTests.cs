@@ -49,6 +49,48 @@ public class SecondLookPlanningTests
     }
 
     [Fact]
+    public void A_look_somebody_asked_for_reads_up_to_what_the_windows_are_through_with()
+    {
+        var asked = new LookAsk(Day.AddHours(10), Day.AddDays(-3).AddHours(10), "ayse");
+        var seen = Seen() with { CompletedTo = Day.AddHours(9), InitialFrom = Day.AddDays(-60), Look = Look() with { Small = true, Ask = asked } };
+
+        var look = Asked(seen)!;
+
+        Assert.Equal((asked.From, Day.AddHours(9).AddMinutes(-5)), (look.From, look.To));
+        Assert.Equal((look.From, look.To), (look.Jobs.Min(job => job.WindowStart), look.Jobs.Max(job => job.WindowEnd)));
+        Assert.All(look.Jobs, job => Assert.Equal(asked.At, SecondLook.AskedAt(job.DedupKey!)));
+
+        Assert.Equal(Day.AddHours(2), Asked(seen with { OpenRecurringFrom = Day.AddHours(2) })!.To);
+        Assert.Equal(Day.AddDays(-1), Asked(seen with { InitialFrom = Day.AddDays(-1) })!.From);
+        Assert.Null(Asked(seen with { OpenHistoryTo = Day.AddDays(-1) }));
+        Assert.NotNull(Asked(seen with { OpenHistoryTo = Day.AddDays(-5) }));
+        Assert.Null(Asked(seen with { CompletedTo = null }));
+        Assert.Null(Asked(seen with { Look = Look() }));
+        Assert.Empty(Asked(seen with { CompletedTo = Day.AddDays(-9) })!.Jobs);
+    }
+
+    [Fact]
+    public void A_large_owner_s_look_is_cut_into_slices_that_two_planners_cut_alike()
+    {
+        var asked = new LookAsk(Day.AddHours(10), Day.AddDays(-7).AddHours(10), null);
+        var seen = Seen() with { CompletedTo = Day.AddHours(9), InitialFrom = Day.AddDays(-60), Look = Look() with { Ask = asked } };
+
+        var first = Asked(seen, slice: Hour)!;
+        var second = Asked(seen with { CompletedTo = Day.AddHours(9).AddMinutes(1) }, slice: Hour)!;
+
+        Assert.All(first.Jobs, job => Assert.True(job.WindowEnd - job.WindowStart <= Hour));
+        Assert.Equal(first.Jobs.Select(job => job.DedupKey), second.Jobs.Select(job => job.DedupKey));
+        Assert.Equal(first.Jobs.Count, first.Jobs.Select(job => job.DedupKey).Distinct().Count());
+        Assert.InRange(Asked(seen with { Look = Look() with { Small = true, Ask = asked } }, slice: Hour)!.Jobs.Count, 1, 2);
+    }
+
+    private static AskedPlan? Asked(TypeCoverage seen, TimeSpan? slice = null)
+    {
+        var type = SecondLookTests.Orders(every: Hour, slice: slice).Types.Single();
+        return SecondLook.PlanAsked(Owner, type, (WindowedRule)type.Rule!, seen);
+    }
+
+    [Fact]
     public void Looks_are_spread_over_the_day_and_an_owner_keeps_its_time()
     {
         var times = Enumerable.Range(1, 1000).Select(n => SecondLook.After("stores", $"store-{n}", "orders")).ToList();

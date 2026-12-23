@@ -62,7 +62,7 @@ How the rows translate:
 | Q12 | Who changes the database schema: the application at start-up, or the project's migrations? | `CreateSchema`. | SyncLane at start-up (`CreateSchema = true`). |
 | Q13 | How is the application deployed: one process, or web instances and a separate worker? | Who runs the planner and the workers ([decision D2](#d2-which-process-does-what)). | One process does everything. |
 | Q14 | Does another system already sync this data? | Its history is marked loaded instead of fetched again ([step 11](#step-11-move-from-an-existing-sync)). | No. |
-| Q15 | Should users trigger a refresh (a button, a webhook)? | `SyncNowAsync` ([step 9](#step-9-refresh-on-demand-and-new-accounts)). | No. |
+| Q15 | Should users trigger a refresh (a button, a webhook)? | `SyncNowAsync`, and `VerifyAsync` for support staff who look for a missing record ([step 9](#step-9-refresh-on-demand-and-new-accounts)). | No. |
 | Q16 | Who may see and repair jobs, and through what? | The monitor over HTTP, behind an authorization policy ([step 8](#step-8-the-monitor-over-http)). | Nobody yet; add it before production. |
 | Q17 | What do the other applications on the same schema call themselves, and their queues? | The application's name and queue names must be its own ([D2](#d2-which-process-does-what)); `GetInstancesAsync` lists those already registered. | A short lower-case name of the project, such as `shop`, and queues starting with it. |
 
@@ -367,7 +367,7 @@ A worker without an HTTP port reports through its telemetry and its row in `sync
 app.MapSyncLane("/synclane").RequireAuthorization("ops");
 ```
 
-It answers only requests from the same machine until it requires authorization. Require it before anything else: the switches stop and start every application on the schema, not only this one. Every action (pause, requeue, skip, sync now) is logged with who and why. Readers who should only look, such as a wall screen, a script or an AI assistant asked why an account's data is old or which jobs fail ([with `synclane mcp --server`](ai.md#asking-about-a-running-application)), get a second, read-only mapping with a policy of its own ([Watching it run](monitoring.md)). The routes are in [the package's readme](../src/SyncLane.AspNetCore/README.md); in code, inject `ISyncLaneMonitor` ([Watching it run](monitoring.md)). A screen of the project's own reads these calls, never SyncLane's tables with SQL of its own, which a SyncLane upgrade may change: each owner's jobs by status, for example, are `GetJobOwnersAsync` (`GET /synclane/jobs/owners?queues=shop.stores`).
+It answers only requests from the same machine until it requires authorization. Require it before anything else: the switches stop and start every application on the schema, not only this one. Every action (pause, requeue, skip, sync now, verify) is logged with who and why. Readers who should only look, such as a wall screen, a script or an AI assistant asked why an account's data is old or which jobs fail ([with `synclane mcp --server`](ai.md#asking-about-a-running-application)), get a second, read-only mapping with a policy of its own ([Watching it run](monitoring.md)). The routes are in [the package's readme](../src/SyncLane.AspNetCore/README.md); in code, inject `ISyncLaneMonitor` ([Watching it run](monitoring.md)). A screen of the project's own reads these calls, never SyncLane's tables with SQL of its own, which a SyncLane upgrade may change: each owner's jobs by status, for example, are `GetJobOwnersAsync` (`GET /synclane/jobs/owners?queues=shop.stores`).
 
 **Done when** `GET /synclane/overview` returns the queue with an authorized user, and is refused without one.
 
@@ -378,6 +378,14 @@ A "refresh" button or a webhook fetches from where the owner's data ends to now,
 ```csharp
 await monitor.SyncNowAsync("shop.stores", owner: shop.Id.ToString(), type: "orders", by: user.Id);
 ```
+
+It does not read again what was read before. When a customer says that an older record is missing, ask for a look at the last seven days, or at up to 30 with `from`, for a type declared with `verify: true`:
+
+```csharp
+await monitor.VerifyAsync("shop.stores", owner: shop.Id.ToString(), type: "orders", by: user.Id);
+```
+
+It starts within about a minute, stores what the table lacks, and shows what it found in `LastVerification` of `GetFreshnessAsync`. It covers the records that changed between its `From` and its `To`. `Finished` with 0 `Missing` means that the API listed nothing for that time that the table lacks, so look for the record at the API or ask with an earlier `from`. With 0 `Records` it confirms nothing, and `Missing` is `null` when the handler cannot tell.
 
 An account that just connected is planned now instead of at the next round:
 
@@ -607,7 +615,7 @@ The gates of [section 5](#5-prove-it), shorter: the project's tests pass unchang
 | `overlap` shorter than the delay the API's documentation states for changes to show up | A change that appears after its window was read is never read, unless it changes again. Nothing fails; the record stays old. | `overlap` at least the delay, and the delay in the recipe's `window.lateBy`. |
 | `overlap` shorter than `every` on an API that pages by number or offset | A record that changes while a window is read moves the later ones up, and one is skipped for good. Nothing fails. | `overlap` at least `every`. |
 | Taking an empty list for "nothing changed" | An API with a fault of its own can answer `200` with an empty list. Its window counts as read, and the records in it are missing for good. Nothing fails. | `verify: true` on the windowed type ([step 5](#step-5-declare-the-queue)). |
-| Taking an owner without failed jobs for one whose data is complete | A record the API left out fails nothing, and an owner nobody looked at again looks the same as one that was checked. | `LastLook` of `GetFreshnessAsync`: `null` means nobody looked, and `Records` 0 that the look confirmed nothing. |
+| Taking an owner without failed jobs for one whose data is complete | A record the API left out fails nothing, and an owner nobody looked at again looks the same as one that was checked. | `LastLook` of `GetFreshnessAsync`: `null` means nobody looked, and `Records` 0 that the look confirmed nothing. For one owner now: `VerifyAsync` ([step 9](#step-9-refresh-on-demand-and-new-accounts)). |
 | A recipe that pages by number or offset and sends `{{window.start}}` without `{{window.end}}` | History is read once, from the first page to the last: a record that changes meanwhile hides another for good. Every slice also reads everything up to the present. A warning at start-up says so. | Send `{{window.end}}` when the API takes an end; otherwise page by [`changeTime`](recipes.md#paging-by-change-time) when the list can be sorted by when records changed, oldest first, or by a cursor if it has one. |
 | Going live because `synclane test` passed | It shows that the API answers as the recipe says, not that records survive changes, outages and restarts in the months after. | `synclane rehearse` with the settings in the code ([step 5](#step-5-declare-the-queue)). |
 | A slice that takes hours for the biggest owner | A failure late in the slice repeats most of it. | A slice that finishes in minutes at the API's rate. |

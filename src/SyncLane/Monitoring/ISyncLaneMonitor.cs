@@ -147,6 +147,31 @@ public interface ISyncLaneMonitor
     Task<SyncResult<long>> SyncNowAsync(string queue, string owner, string type, string? by = null, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Reads an owner's recent data again, for example when a customer says a record is missing, stores what the
+    /// destination lacks and counts it. For job types declared with <c>verify</c>, beside the daily look they take, which
+    /// it does not change. The planner makes the jobs in its next round, in slices, and new data of the owner still goes
+    /// first. While a look somebody asked for is under way, another call returns that one instead of adding a second. It
+    /// is written to the actions log with <paramref name="by"/>.
+    /// </summary>
+    /// <remarks>
+    /// The result is in <see cref="OwnerFreshness.LastVerification"/> of <see cref="GetFreshnessAsync"/>. A look for an
+    /// owner whose source no longer returns it waits: nothing is planned for such an owner.
+    /// </remarks>
+    /// <param name="queue">The queue.</param>
+    /// <param name="owner">The owner's key.</param>
+    /// <param name="type">The job type to read again.</param>
+    /// <param name="from">From when on, at most 30 days ago. <c>null</c> for the last seven days.</param>
+    /// <param name="by">Who asks, for the actions log.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>
+    /// The look, new or already under way. <see cref="SyncErrorCodes.OwnerTypeNotPlanned"/> when the queue has never
+    /// planned that owner and type, <see cref="SyncErrorCodes.TypeNotVerified"/> when the type takes no looks, and
+    /// <see cref="SyncErrorCodes.VerifyFromInvalid"/> for a start in the future or too long ago.
+    /// </returns>
+    Task<SyncResult<Verification>> VerifyAsync(
+        string queue, string owner, string type, DateTimeOffset? from = null, string? by = null, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Stops a queue, or one owner on it, at once: an emergency stop. No job of it is taken, and jobs of it running on any
     /// instance are cut where they are and handed back without using an attempt. The page that was cut runs again on
     /// resume, so handlers must write idempotently, as they must anyway. Planning goes on, and new jobs wait; nothing is

@@ -119,6 +119,7 @@ That is the whole integration. The table is created at start-up, the planner run
 | I want | Use |
 | --- | --- |
 | An account's new data now, for a webhook or a "refresh" button | `monitor.SyncNowAsync(queue, owner, type)`: a burst of calls is one fetch |
+| To answer a customer who says an order is missing | `monitor.VerifyAsync(queue, owner, type)`: reads the last week again, stores what was missing and says how much |
 | One job to run before everything else | `NewJob.Priority = JobPriority.Urgent` |
 | A new account's history to load before the others | `Priority = JobPriority.High` on its `JobOwner`, in the owner source |
 | An account's waiting jobs moved forward once, by an operator | `monitor.PrioritizeOwnerAsync(queue, owner)` |

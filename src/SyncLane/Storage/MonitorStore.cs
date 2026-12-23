@@ -113,12 +113,12 @@ internal sealed class MonitorStore(NpgsqlDataSource dataSource, MonitorSql sql)
             if (rows is null || groups[^1].Owner != row.Owner)
             {
                 rows = [];
-                groups.Add(new OwnerFreshnessGroup { Owner = row.Owner, OwnerName = Text(reader, 21), Rows = rows });
+                groups.Add(new OwnerFreshnessGroup { Owner = row.Owner, OwnerName = Text(reader, 28), Rows = rows });
             }
 
             rows.Add(row);
             lastKey = reader.GetFieldValue<DateTimeOffset>(11);
-            more = reader.GetBoolean(22);
+            more = reader.GetBoolean(29);
         }
 
         long? total = null;
@@ -168,9 +168,24 @@ internal sealed class MonitorStore(NpgsqlDataSource dataSource, MonitorSql sql)
                     Missing = Count(reader, 19),
                     Outdated = Count(reader, 20)
                 }
-                : null
+                : null,
+            LastVerification = ReadVerification(reader, 21)
         };
     }
+
+    private static Verification? ReadVerification(NpgsqlDataReader reader, int first) =>
+        Moment(reader, first) is { } askedAt
+            ? new Verification
+            {
+                AskedAt = askedAt,
+                From = reader.GetFieldValue<DateTimeOffset>(first + 1),
+                To = Moment(reader, first + 2),
+                Finished = reader.GetBoolean(first + 3),
+                Records = reader.GetInt64(first + 4),
+                Missing = Count(reader, first + 5),
+                Outdated = Count(reader, first + 6)
+            }
+            : null;
 
     /// <summary>
     /// Reads up to <paramref name="limit"/> owners after <paramref name="after"/>, newest job first, and the number of
@@ -355,12 +370,7 @@ internal sealed class MonitorStore(NpgsqlDataSource dataSource, MonitorSql sql)
         string queue, string owner, string type, int priority, string by, DateTimeOffset now, CancellationToken cancellationToken)
     {
         await using var batch = dataSource.CreateBatch();
-
-        var lockCommand = new NpgsqlBatchCommand(sql.SyncNowLock);
-        lockCommand.Parameters.AddWithValue("queue", queue);
-        lockCommand.Parameters.AddWithValue("owner", owner);
-        lockCommand.Parameters.AddWithValue("type", type);
-        batch.BatchCommands.Add(lockCommand);
+        batch.BatchCommands.Add(LockFor(queue, owner, type));
 
         var sync = new NpgsqlBatchCommand(sql.SyncNow);
         sync.Parameters.AddWithValue("queue", queue);
@@ -376,6 +386,41 @@ internal sealed class MonitorStore(NpgsqlDataSource dataSource, MonitorSql sql)
         await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
         await reader.NextResultAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken) ? (reader.GetInt64(0), reader.GetBoolean(1)) : null;
+    }
+
+    /// <summary>
+    /// Asks for a look, or finds the one under way: whether the queue ever planned that owner and type, and the look,
+    /// <c>null</c> when the type takes none. Lock and statement go in one round trip and one transaction.
+    /// </summary>
+    public async Task<(bool Planned, Verification? Look)> VerifyAsync(
+        string queue, string owner, string type, DateTimeOffset from, string by, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        await using var batch = dataSource.CreateBatch();
+        batch.BatchCommands.Add(LockFor(queue, owner, type));
+
+        var verify = new NpgsqlBatchCommand(sql.Verify);
+        verify.Parameters.AddWithValue("queue", queue);
+        verify.Parameters.AddWithValue("owner", owner);
+        verify.Parameters.AddWithValue("type", type);
+        verify.Parameters.AddWithValue("from", from.ToUniversalTime());
+        verify.Parameters.AddWithValue("asked_at", DateTimeOffset.FromUnixTimeMilliseconds(now.ToUnixTimeMilliseconds()));
+        verify.Parameters.AddWithValue("now", now.ToUniversalTime());
+        AddWho(verify.Parameters, by, null);
+        batch.BatchCommands.Add(verify);
+
+        await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
+        await reader.NextResultAsync(cancellationToken);
+        await reader.ReadAsync(cancellationToken);
+        return (reader.GetBoolean(0), ReadVerification(reader, 1));
+    }
+
+    private NpgsqlBatchCommand LockFor(string queue, string owner, string type)
+    {
+        var command = new NpgsqlBatchCommand(sql.SyncNowLock);
+        command.Parameters.AddWithValue("queue", queue);
+        command.Parameters.AddWithValue("owner", owner);
+        command.Parameters.AddWithValue("type", type);
+        return command;
     }
 
     /// <summary>Sets or replaces the pause of a queue (owner empty) or an owner, logs it and announces it. Returns 1.</summary>

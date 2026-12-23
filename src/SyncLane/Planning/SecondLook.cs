@@ -16,13 +16,19 @@ internal static class SecondLook
     /// <summary>What every job of a look starts its key with.</summary>
     public const string KeyPrefix = "synclane-verify:";
 
-    /// <summary>Who the jobs of a look say asked for them.</summary>
+    /// <summary>What the jobs of a look somebody asked for start their key with, before the moment it was asked.</summary>
+    public const string AskedPrefix = $"{KeyPrefix}asked/";
+
+    /// <summary>Who the jobs of a daily look say asked for them.</summary>
     public const string RequestedBy = "verify";
 
     private const string TimestampFormat = "yyyy-MM-dd'T'HH:mm:ss'Z'";
 
     /// <summary>How far back a look goes at most: an account that was silent or disconnected for longer is not read again whole.</summary>
-    private static readonly TimeSpan Furthest = TimeSpan.FromDays(30);
+    public static readonly TimeSpan Furthest = TimeSpan.FromDays(30);
+
+    /// <summary>How far back a look goes that somebody asks for without saying from when.</summary>
+    public static readonly TimeSpan Usual = TimeSpan.FromDays(7);
 
     /// <summary>
     /// A look holds its lane, which the owner's new data needs too, no longer than this. In a simulation of accounts of
@@ -76,6 +82,42 @@ internal static class SecondLook
     }
 
     /// <summary>
+    /// The jobs of a look somebody asked for, all at once, or <c>null</c> when none waits to be planned. It reads what the
+    /// regular windows are through with, up to the last of them and not only up to midnight: the record a person misses
+    /// may be of this morning. Until the history it covers has loaded, it waits, since that is not missing yet.
+    /// </summary>
+    public static AskedPlan? PlanAsked(JobOwner owner, JobType type, WindowedRule rule, TypeCoverage seen)
+    {
+        if (seen.Look is not { Ask: { } ask } look || seen.CompletedTo is not { } completed || seen.OpenHistoryTo > ask.From)
+            return null;
+
+        var from = Slots.WholeSeconds(seen.InitialFrom > ask.From ? seen.InitialFrom.Value : ask.From);
+        var to = Slots.WholeSeconds(completed - rule.Overlap);
+        if (seen.OpenRecurringFrom < to)
+            to = seen.OpenRecurringFrom.Value;
+        if (to < from)
+            to = from;
+
+        // Days of few records fit together in one job. The parts lie on a fixed grid and are named by where they start,
+        // so two instances that plan the same look at once make the same jobs.
+        var longest = look.Small && rule.Slice < Usual ? Usual : rule.Slice;
+        var jobs = Slots.Split(from, to, longest)
+            .Select(part => new PlannedJob(
+                owner.Key, owner.LaneOrKey, type.Name, JobMode.Manual, Priorities.Of(JobPriority.Normal, type.Priority), part.Start, part.End,
+                $"{AskedPrefix}{ask.At.ToUnixTimeMilliseconds()}/{Text(part.Start)}", RequestedBy: ask.By))
+            .ToList();
+
+        return new AskedPlan(owner.Key, type.Name, ask.At, from, to, jobs);
+    }
+
+    public static bool IsAsked(string key) => key.StartsWith(AskedPrefix, StringComparison.Ordinal);
+
+    /// <summary>When the look a job belongs to was asked for. With the owner and type it names the look.</summary>
+    public static DateTimeOffset AskedAt(string key) =>
+        DateTimeOffset.FromUnixTimeMilliseconds(long.Parse(
+            key.AsSpan(AskedPrefix.Length, key.IndexOf('/', AskedPrefix.Length) - AskedPrefix.Length), CultureInfo.InvariantCulture));
+
+    /// <summary>
     /// How long after the end of a day, and the overlap, an owner's look is due: one hour to twenty-three, always the
     /// same for the same owner, so the looks of many owners that share a limit do not all begin at once.
     /// </summary>
@@ -105,7 +147,23 @@ internal static class SecondLook
 /// <param name="Small">The last look that saw a record read few of them.</param>
 /// <param name="Outstanding">A job of a look has not reached an end yet.</param>
 /// <param name="GivenUp">A job of a look was given up, and is still kept.</param>
-internal sealed record LookState(DateTimeOffset SeenTo, DateTimeOffset LookedTo, DateTimeOffset? Day, bool Small, bool Outstanding, bool GivenUp);
+internal sealed record LookState(DateTimeOffset SeenTo, DateTimeOffset LookedTo, DateTimeOffset? Day, bool Small, bool Outstanding, bool GivenUp)
+{
+    /// <summary>A look somebody asked for that is not planned yet.</summary>
+    public LookAsk? Ask { get; init; }
+}
 
-/// <summary>What a second look found: records read, and how many the destination lacked or had in an older version, when that is known.</summary>
-internal sealed record LookFound(long Records, long? Missing, long? Outdated);
+/// <summary>What somebody asked to have read again.</summary>
+/// <param name="At">When, in whole milliseconds: it names the look in the keys of its jobs.</param>
+/// <param name="From">From when on.</param>
+/// <param name="By">Who asked.</param>
+internal sealed record LookAsk(DateTimeOffset At, DateTimeOffset From, string? By);
+
+/// <summary>A look somebody asked for, cut into jobs, and what it covers.</summary>
+internal sealed record AskedPlan(string Owner, string Type, DateTimeOffset At, DateTimeOffset From, DateTimeOffset To, IReadOnlyList<PlannedJob> Jobs);
+
+/// <summary>
+/// What a second look has found so far: records read, and how many the destination lacked or had in an older version, when
+/// that is known. <paramref name="UpTo"/> is where the look ends, once its last job is done.
+/// </summary>
+internal sealed record LookFound(long Records, long? Missing, long? Outdated, DateTimeOffset? UpTo);
