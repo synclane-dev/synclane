@@ -17,7 +17,11 @@ internal static class JobPlanner
             if (type.Rule is SnapshotRule snapshot)
                 PlanSnapshot(missing, owner, type, snapshot, seen, now);
             else if (type.Rule is WindowedRule windowed)
+            {
                 PlanWindowed(missing, owner, type, windowed, seen, now);
+                if (SecondLook.Plan(queue.Name, owner, type, windowed, seen, now) is { } look)
+                    missing.Add(look);
+            }
         }
 
         return missing;

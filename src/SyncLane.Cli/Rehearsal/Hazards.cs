@@ -26,7 +26,7 @@ internal sealed record Hazards
     /// <summary>The API deleted a record.</summary>
     public int Deletions { get; init; }
 
-    /// <summary>A list that is read whole came incomplete, with a 200.</summary>
+    /// <summary>A list that is read whole came incomplete, with a 200, or one read by time came empty though it was not.</summary>
     public int ShortLists { get; init; }
 
     /// <summary>A record was missing from the list for two runs and came back.</summary>

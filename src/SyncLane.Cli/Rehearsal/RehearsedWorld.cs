@@ -9,6 +9,9 @@ internal sealed record WorldEnd(int Records, int Changes, int Lost, int Old, int
     /// <summary>Records the API has that the table said were gone, at any time of the world.</summary>
     public int Hidden { get; init; }
 
+    /// <summary>Records that a second look found missing or outdated and stored.</summary>
+    public long Repaired { get; init; }
+
     public int Wrong => Lost + Old + Extra + Hidden;
 
     public bool IsClean => Wrong == 0;
@@ -49,6 +52,13 @@ internal sealed class RehearsedWorld(HttpRecipe recipe, RehearsalSettings settin
     /// <summary>After the last change: time for the last windows, and for a job that failed to try again.</summary>
     private static readonly TimeSpan Settling = TimeSpan.FromMinutes(10);
 
+    /// <summary>
+    /// When the API answers with empty lists: once for a few hours of one day, and once for so long that the look at the
+    /// day before gets an empty list too. Both end early enough for looks to follow.
+    /// </summary>
+    private static readonly (TimeSpan After, TimeSpan Lasts) ShortBlindness = (TimeSpan.FromHours(4), TimeSpan.FromHours(3));
+    private static readonly (TimeSpan After, TimeSpan Lasts) LongBlindness = (TimeSpan.FromHours(50), TimeSpan.FromHours(40));
+
     private enum Fault
     {
         Kill,
@@ -81,7 +91,10 @@ internal sealed class RehearsedWorld(HttpRecipe recipe, RehearsalSettings settin
         var hazards = new Hazards();
         var hidden = new HashSet<string>(StringComparer.Ordinal);
         using var judged = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var judging = settings.MarkGone ? JudgeMarksAsync(twin, hidden, clock, judged.Token) : Task.CompletedTask;
+        var repaired = new Dictionary<DateTimeOffset, long>();
+        var judging = settings.MarkGone ? JudgeMarksAsync(twin, hidden, clock, judged.Token)
+            : settings.Verify ? FollowLooksAsync(repaired, clock, judged.Token)
+            : Task.CompletedTask;
 
         // Kept to the end with their doors shut, so no later process gets the port a dead one may still knock at.
         var killed = new List<RehearsedProcess>();
@@ -142,7 +155,7 @@ internal sealed class RehearsedWorld(HttpRecipe recipe, RehearsalSettings settin
             var givenUp = await current.GivenUpAsync(cancellationToken);
             await judged.CancelAsync();
             await judging;
-            var compared = await CompareAsync(twin, hazards, givenUp, cancellationToken) with { Hidden = hidden.Count };
+            var compared = await CompareAsync(twin, hazards, givenUp, cancellationToken) with { Hidden = hidden.Count, Repaired = repaired.Values.Sum() };
             await current.StopAsync();
             return compared;
         }
@@ -186,6 +199,8 @@ internal sealed class RehearsedWorld(HttpRecipe recipe, RehearsalSettings settin
 
         twin.Outages.AddRange(Spells(ApiOutages, ApiOutage));
         twin.Lowered.AddRange(Spells(LoweredLimits, LoweredLimit));
+        if (settings.HasWindow && trouble.HasFlag(Trouble.ShortLists))
+            twin.Blind.AddRange([(Start + ShortBlindness.After, Start + ShortBlindness.After + ShortBlindness.Lasts), (Start + LongBlindness.After, Start + LongBlindness.After + LongBlindness.Lasts)]);
 
         // Left out only now, so that the ones that stay happen when they did in the world with all of them.
         if (!trouble.HasFlag(Trouble.Interruptions))
@@ -230,6 +245,30 @@ internal sealed class RehearsedWorld(HttpRecipe recipe, RehearsalSettings settin
                 await Task.Delay(settings.Every / 2, clock, cancellationToken);
                 await using var command = source.CreateCommand($"SELECT coalesce(array_agg(key), '{{}}') FROM synclane.{RehearsedProcess.Table} WHERE gone_at IS NOT NULL");
                 hidden.UnionWith(((string[])(await command.ExecuteScalarAsync(cancellationToken))!).Except(twin.Deleted()));
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The world is over.
+        }
+    }
+
+    /// <summary>Notes what each day's look found, which the next day's replaces.</summary>
+    private async Task FollowLooksAsync(Dictionary<DateTimeOffset, long> repaired, RehearsalClock clock, CancellationToken cancellationToken)
+    {
+        await using var source = NpgsqlDataSource.Create(database.ConnectionString);
+        try
+        {
+            // Sequential: a polling loop.
+            while (true)
+            {
+                await Task.Delay(settings.Every, clock, cancellationToken);
+                await using var command = source.CreateCommand("SELECT day, missing + outdated FROM synclane.looks WHERE missing + outdated > 0");
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+
+                // Sequential: rows of one data reader.
+                while (await reader.ReadAsync(cancellationToken))
+                    repaired[reader.GetFieldValue<DateTimeOffset>(0)] = reader.GetInt64(1);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

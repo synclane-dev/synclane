@@ -36,6 +36,7 @@ You declare each job type as one of two kinds.
 - If `every` is set: one `recurring` job per period whose window starts where coverage ends (minus `overlap`) and ends at the time of planning. When the API pages by number or offset, set `overlap` to at least `every`: records that change while a window is read move the ones after them, and only a second read finds the one skipped. A recipe that does so with less logs a warning at start-up. With such an overlap, a window planned late is read twice as well: a slow page, a rate budget's pause or a restart makes the next window longer than the overlap, so the window after it reaches back to where that one's new part began. Once: the window that reads it again is new for only a period.
 - A recurring window longer than a slice (and the overlap) is cut into parts at multiples of `slice` since 1970, newest first: the first window of a new owner, which starts at midnight, or the one after an outage. A slice is the most one job should read, so a window that grew past it would otherwise run into the page limit, be given up, and hand the same window to the next one. Like history, the older parts are read once.
 - A recipe that pages by number or offset reads a window that is read once from the last page to the first, so that records changing meanwhile make it skip none. For that it must send `{{window.end}}`; one that does not logs a warning at start-up, and pages better by `changeTime` ([Pagination](recipes.md#pagination)).
+- If `verify` is set: a second look at finished days, one `manual` job per owner and day, described [below](#a-second-look-at-finished-days).
 
 ```
 today    = midnight UTC of the current day
@@ -60,6 +61,22 @@ if no recurring job of this type is outstanding and none was created in the curr
 `covered`, `from`, the window end before it and the creation times come from the summary; whether a job is outstanding or abandoned comes from the open rows, which clean-up never deletes.
 
 The inserts go through `INSERT ... ON CONFLICT DO NOTHING` on the unique index `(queue, owner, type, dedup_key)`. The key is `initial` for a snapshot, `initial:<window start>` for a slice of history and `recurring:<period start>` for a recurring job, with `/<part start>` added for the older parts of one that was cut. So even if two instances compute the same plan at the same moment, each job is created once.
+
+### A second look at finished days
+
+A window is read, stored and never asked about again, so whatever the API left out of its answer that moment is missing for good, and nothing fails: a list that came back empty with a `200`, or a change that showed up later than `overlap` covers. `verify: true` reads each finished day once more and stores what it finds.
+
+```csharp
+queue.Windowed<HttpRecipeHandler>("orders", horizon: TimeSpan.FromDays(30), slice: TimeSpan.FromDays(7),
+    every: TimeSpan.FromMinutes(15), overlap: TimeSpan.FromMinutes(10), verify: true);
+```
+
+- **What it reads.** From where the last look that saw a record ended up to the end of the day before. A look that got an empty list has confirmed nothing, so the next one covers its days too, up to 30 days back.
+- **What it costs.** One request per page of records changed since the last look, at least one, for each owner and day. An owner whose last look read more than 1,000 records gets one job per `slice` instead of one per day.
+- **When it runs.** Between one and 23 hours after the day and the `overlap` have ended, always at the same time for an owner, so that owners sharing a rate limit do not start together. It waits until the regular windows are through with the day. It has the lowest priority, one runs at a time per queue, and after ten seconds it lets the owner's new data go first.
+- **What it says.** A warning in the log when records were missing or outdated, with how many. A recipe has to send `{{window.end}}` for that: without an end the list also holds what changed a moment ago, so records are stored and not counted. Without `VersionedBy`, a record counts as outdated whenever its JSON differs, also when only a field that changes with every answer does. The `looks` table has the last look of every owner and type.
+- **What it does not see.** Records the API deleted, history, and what the API still leaves out when the look reads it. It starts with the day it is switched on. Where a look keeps finding records, the cause is usually an `overlap` that is too short: raise it, since a record a look finds arrives up to two days late.
+- **Where it works.** Windowed types with `every`, on queues that are not ordered, with records written by `WriteToPostgres` or by a handler of your own. A handler does what it always does; it can say what it found in `JobPage.Missing` and `JobPage.Outdated` when `job.IsVerification` is true.
 
 ## What that gives you
 

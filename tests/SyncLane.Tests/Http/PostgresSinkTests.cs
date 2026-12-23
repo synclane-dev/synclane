@@ -147,8 +147,24 @@ public class PostgresSinkTests : PostgresTest
         await base.DisposeAsync();
     }
 
+    [PostgresFact]
+    public async Task Writing_a_page_again_can_say_what_the_table_lacked_and_what_it_had_as_it_was()
+    {
+        var sink = Sink(options => options.VersionedBy("$.v"));
+        await sink.WriteAsync(Page("shop-7", """[{ "id": 1, "v": 1 }, { "id": 2, "v": 2 }, { "id": 3, "v": 9 }]"""), CancellationToken.None);
+        var page = """[{ "id": 1, "v": 1 }, { "id": 2, "v": 5 }, { "id": 3, "v": 8 }, { "id": 4, "v": 1 }, { "id": 5, "v": 1 }]""";
+
+        var found = await sink.WriteCountingAsync(Page("shop-7", page), CancellationToken.None);
+        var again = await sink.WriteCountingAsync(Page("shop-7", page), CancellationToken.None);
+        var ofAnother = await sink.WriteCountingAsync(Page("shop-8", page), CancellationToken.None);
+        var ofNone = await sink.WriteCountingAsync(Page("shop-7", "[]"), CancellationToken.None);
+
+        Assert.Equal([(2, 1), (0, 0), (5, 0), (0, 0)], [found, again, ofAnother, ofNone]);
+        Assert.Equal(5, await ScalarAsync<long>($"SELECT count(*) FROM {Schema}.orders WHERE owner = 'shop-7'"));
+    }
+
     /// <summary>A fresh destination, as a newly started process would have.</summary>
-    private IRecordSink Sink(Action<PostgresSinkOptions> configure, bool createSchema = true)
+    private PostgresWriter Sink(Action<PostgresSinkOptions> configure, bool createSchema = true)
     {
         var options = new PostgresSinkOptions("orders");
         configure(options);

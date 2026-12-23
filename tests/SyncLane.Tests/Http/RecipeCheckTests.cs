@@ -166,6 +166,25 @@ public class RecipeCheckTests
         Assert.Equal(warned ? 1 : 0, logs.Lines.Count(line => line.Level == LogLevel.Warning && line.Text.Contains("MarkGone", StringComparison.Ordinal)));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Verify_needs_a_destination_that_can_say_what_it_lacks(bool postgres)
+    {
+        var options = new SyncLaneOptions();
+        options.AddQueue("shops", queue => queue.Windowed<HttpRecipeHandler>(
+            "orders", TimeSpan.FromDays(30), TimeSpan.FromDays(7), every: TimeSpan.FromHours(1), verify: true));
+        var http = new HttpSourceOptions();
+        var recipe = http.Recipe("orders", """{ "name": "test/orders", "request": { "url": "https://api.example.com/orders", "query": { "since": "{{window.start}}" } } }""");
+        _ = postgres ? recipe.WriteToPostgres("orders") : recipe.WriteTo((_, _) => Task.CompletedTask);
+        var start = () => new RecipeCheck([options], new RecipeRegistry(http.Bindings), NullLogger<RecipeCheck>.Instance).StartingAsync(CancellationToken.None);
+
+        if (postgres)
+            await start();
+        else
+            Assert.Equal(HttpErrorCodes.VerifyNeedsPostgres, Assert.Single((await Assert.ThrowsAsync<SyncLaneException>(start)).Errors).Code);
+    }
+
     [Fact]
     public async Task Without_the_engine_registered_there_is_nothing_to_compare()
     {

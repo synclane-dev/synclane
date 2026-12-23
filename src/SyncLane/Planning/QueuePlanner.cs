@@ -30,6 +30,19 @@ internal sealed class QueuePlanner(JobStore store, TimeProvider time)
                 now))
             .ToList();
 
-        return await store.EnqueueAsync(queue.Name, missing, now, cancellationToken);
+        var planned = await store.EnqueueAsync(queue.Name, missing, now, cancellationToken);
+
+        // A second look starts from now on: what was read before is not looked at again. Once per owner and type.
+        var starting = owners
+            .SelectMany(owner => queue.Types
+                .Where(type => type.Rule is WindowedRule { Verify: true }
+                    && coverage.GetValueOrDefault(new CoverageKey(owner.Key, type.Name))?.Look is null)
+                .Select(type => (owner.Key, type.Name)))
+            .Distinct()
+            .ToList();
+        if (starting.Count > 0)
+            await store.StartLooksAsync(queue.Name, starting, now, cancellationToken);
+
+        return planned;
     }
 }

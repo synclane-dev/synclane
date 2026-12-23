@@ -93,6 +93,14 @@ public sealed class HttpRecipeHandler : IJobHandler
             throw new JobAbandonedException(string.Join("; ", next.Errors));
 
         var page = new RecordPage(job, recipe.Name, records.Value) { AskedAt = asked, IsLast = next.Value is null, ByPlace = PagePlaces.Has(recipe.Recipe, cursor) };
+
+        // Without an end the list also holds what changed just now, which no window has read yet and is not missing.
+        if (job.IsVerification && recipe.EndsWindow && binding.Postgres is { } postgres)
+        {
+            var (missing, outdated) = await _services.GetRequiredService<PostgresSinks>().For(postgres).WriteCountingAsync(page, cancellationToken);
+            return new JobPage(next.Value, page.Count) { Missing = missing, Outdated = outdated };
+        }
+
         await WriteAsync(binding, page, cancellationToken);
 
         return new JobPage(next.Value, page.Count);

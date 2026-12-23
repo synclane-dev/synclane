@@ -1,0 +1,215 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using SyncLane.Planning;
+using SyncLane.Running;
+using SyncLane.Telemetry;
+using SyncLane.Tests.Support;
+
+namespace SyncLane.Tests;
+
+/// <summary>The second look a windowed type with <c>verify</c> takes at finished days.</summary>
+public class SecondLookTests : PostgresTest
+{
+    private const string Worker = "w";
+    private static readonly DateTimeOffset Day = new(2026, 8, 10, 0, 0, 0, TimeSpan.Zero);
+    private static readonly JobOwner Owner = new("store-1");
+    private static readonly TimeSpan Hour = TimeSpan.FromHours(1);
+
+    private readonly ManualClock _clock = new(Day.AddHours(9));
+    private readonly LogLines _logs = new();
+
+    [PostgresFact]
+    public async Task A_type_looks_from_the_day_it_starts_with_verify_and_once_for_each_day_after()
+    {
+        // Day 0: the history and the first windows; the looks begin here.
+        await LiveUntilAsync(Day.AddHours(23));
+        Assert.Empty(await LooksAsync());
+
+        await LiveUntilAsync(Day.AddDays(3));
+
+        var looks = await LooksAsync();
+        Assert.Equal([(Day.AddHours(9), Day.AddDays(1)), (Day.AddDays(1), Day.AddDays(2))], looks.Select(look => (look.WindowStart!.Value, look.WindowEnd!.Value)));
+        Assert.All(looks, look => Assert.Equal(JobStatus.Completed, look.Status));
+    }
+
+    [PostgresFact]
+    public async Task What_a_look_found_is_added_up_over_its_pages_and_said_in_the_log()
+    {
+        await LiveUntilAsync(Day.AddDays(1));
+        var handler = new ScriptedHandler((job, _) => Task.FromResult(job switch
+        {
+            { IsVerification: false } => new JobPage(null, 10),
+            { Cursor: null } => new JobPage("2", 100) { Missing = 3, Outdated = 0 },
+            _ => new JobPage(null, 50) { Missing = 1, Outdated = 2 }
+        }));
+
+        await LiveUntilAsync(Day.AddDays(2), handler);
+
+        Assert.Equal("150 records, 4 missing, 2 outdated", await FoundAsync());
+        Assert.Contains(_logs.Lines, line => line.Level == LogLevel.Warning && line.Text.Contains("of 150 records, 4 were missing", StringComparison.Ordinal));
+
+        await LiveUntilAsync(Day.AddDays(3));
+        Assert.Equal("10 records, unknown missing, unknown outdated", await FoundAsync());
+    }
+
+    [PostgresFact]
+    public async Task An_empty_look_is_followed_by_one_that_covers_its_day_again()
+    {
+        await LiveUntilAsync(Day.AddDays(1));
+        await LiveUntilAsync(Day.AddDays(2), new ScriptedHandler((_, _) => Task.FromResult(new JobPage(null, 0))));
+        await LiveUntilAsync(Day.AddDays(3));
+
+        Assert.Equal(
+            [(Day.AddHours(9), Day.AddDays(1)), (Day.AddHours(9), Day.AddDays(2))],
+            (await LooksAsync()).Select(look => (look.WindowStart!.Value, look.WindowEnd!.Value)));
+    }
+
+    /// <summary>
+    /// A quiet night says nothing about the day after it: an owner of 24,000 records a day never gets a job longer than
+    /// a slice, not after an API that answered with empty lists either, and one of 240 gets one job a day.
+    /// </summary>
+    [PostgresTheory]
+    [InlineData(1_000, 24)]
+    [InlineData(10, 1)]
+    public async Task A_large_owner_never_gets_a_look_longer_than_a_slice(int anHour, int jobsADay)
+    {
+        var handler = new ScriptedHandler((job, _) => Task.FromResult(new JobPage(null, job.IsVerification && !IsBlind() ? Records(job) : 0)));
+
+        await LiveUntilAsync(Day.AddDays(8), handler, slice: Hour, step: TimeSpan.FromMinutes(15));
+
+        var looks = await LooksAsync();
+        var perLook = looks.GroupBy(look => SecondLook.DayOf(look.DedupKey!)).OrderBy(look => look.Key).Select(look => look.Count()).ToList();
+        Assert.Equal(jobsADay, perLook[^1]);
+        Assert.Equal(Day.AddDays(7), looks.Max(look => look.WindowEnd));
+        if (jobsADay > 1)
+            Assert.All(looks, look => Assert.True(look.WindowEnd - look.WindowStart <= Hour, $"{look.WindowStart} - {look.WindowEnd}"));
+
+        // The two days of empty lists were read again once the API had recovered, from where the last records were seen.
+        Assert.Equal(2, looks.Count(look => look.WindowStart <= Day.AddDays(3).AddHours(12) && look.WindowEnd > Day.AddDays(3).AddHours(12) && look.ProcessedCount == 0));
+        Assert.Contains(looks, look => look.WindowStart <= Day.AddDays(3).AddHours(12) && look.WindowEnd > Day.AddDays(3).AddHours(12) && look.ProcessedCount > 0);
+
+        bool IsBlind() => _clock.GetUtcNow() >= Day.AddDays(4) && _clock.GetUtcNow() < Day.AddDays(6);
+
+        // Nothing changes at night.
+        int Records(Job job)
+        {
+            var records = 0;
+            for (var at = job.WindowStart!.Value; at < job.WindowEnd; at += Hour)
+                records += at.Hour < 6 ? 0 : anHour;
+            return records;
+        }
+    }
+
+    /// <summary>
+    /// What stopped an owner's sync for good in a rehearsal: the job of a dead worker still reads as running, and the
+    /// rule that lets one look run at a time took it for another one.
+    /// </summary>
+    [PostgresFact]
+    public async Task One_look_runs_at_a_time_and_one_whose_worker_died_is_taken_over()
+    {
+        await EnqueueAsync(Noon, LookJob("a"), LookJob("b"));
+
+        var first = await LeaseAsync(Worker, Noon, TimeSpan.FromMinutes(1));
+        var second = await LeaseAsync("other", Noon, TimeSpan.FromMinutes(1));
+        var afterDeath = await LeaseAsync("other", Noon.AddMinutes(2), TimeSpan.FromMinutes(1));
+
+        Assert.NotNull(first);
+        Assert.Null(second);
+        Assert.Equal(first.Id, afterDeath!.Id);
+    }
+
+    [PostgresFact]
+    public async Task A_dead_look_is_taken_over_while_another_one_runs()
+    {
+        await EnqueueAsync(Noon, LookJob("a"), LookJob("b"));
+        var dead = (await LeaseAsync(Worker, Noon, TimeSpan.FromMinutes(1)))!;
+        await ExecuteAsync($"UPDATE {Schema}.jobs SET status = 'running', leased_by = 'x', lease_expires_at = '{Noon.AddHours(1):O}' WHERE id <> {dead.Id}");
+
+        Assert.Equal(dead.Id, (await LeaseAsync("other", Noon.AddMinutes(2)))!.Id);
+    }
+
+    [PostgresFact]
+    public async Task A_long_look_lets_new_data_of_its_owner_go_first_between_two_pages()
+    {
+        var time = new Pages(Noon);
+        await EnqueueAsync(Noon, LookJob("a"));
+        var look = (await LeaseAsync(Worker, Noon))!;
+        await EnqueueAsync(Noon, Planned("a", key: "recurring:1", mode: JobMode.Recurring, windowStart: Noon.AddHours(-1), windowEnd: Noon));
+        var handler = new ScriptedHandler((job, _) =>
+        {
+            time.Advance(TimeSpan.FromSeconds(4));
+            return Task.FromResult(new JobPage($"{job.ProcessedCount + 100}", 100));
+        });
+
+        await Runner(handler, time).RunAsync(Orders(), look, Worker, CancellationToken.None);
+
+        var waiting = await JobAsync(look.Id);
+        Assert.Equal((JobStatus.Pending, 300L, 0), (waiting.Status, waiting.ProcessedCount, waiting.AttemptCount));
+        Assert.Equal("300", waiting.Cursor);
+        Assert.Equal(JobMode.Recurring, (await LeaseAsync(Worker, time.GetUtcNow()))!.Mode);
+    }
+
+    [PostgresFact]
+    public async Task A_waiting_look_does_not_make_its_queue_look_late()
+    {
+        await EnqueueAsync(Noon, LookJob("a"));
+        var monitor = MonitorTests.MonitorFor(Store, Schema, new ManualClock(Noon.AddHours(5)));
+
+        var before = Assert.Single((await monitor.GetOverviewAsync()).GetValueOrThrow());
+        await EnqueueAsync(Noon, Planned("b", key: "recurring:1", mode: JobMode.Recurring, windowStart: Noon.AddHours(-1), windowEnd: Noon));
+        var after = Assert.Single((await monitor.GetOverviewAsync()).GetValueOrThrow());
+
+        Assert.Equal((null, (DateTimeOffset?)Noon), (before.DueSince, after.DueSince));
+    }
+
+    private static PlannedJob LookJob(string owner) =>
+        Planned(owner, key: $"{SecondLook.KeyPrefix}2026-03-10T00:00:00Z/2026-03-10T00:00:00Z", mode: JobMode.Manual,
+            priority: Priorities.Of(JobPriority.Low, 0), windowStart: Noon.AddDays(-2), windowEnd: Noon.AddHours(-12));
+
+    /// <summary>Plans every hour and runs what is due, as an application does.</summary>
+    private async Task LiveUntilAsync(DateTimeOffset until, ScriptedHandler? handler = null, TimeSpan? slice = null, TimeSpan? step = null)
+    {
+        var scripted = handler ?? new ScriptedHandler((_, _) => Task.FromResult(new JobPage(null, 10)));
+        var queue = Orders(every: Hour, slice: slice);
+        while (_clock.GetUtcNow() < until)
+        {
+            await new QueuePlanner(Store, _clock).PlanAsync(queue, [Owner], CancellationToken.None);
+            while (await LeaseAsync(Worker, _clock.GetUtcNow()) is { } job)
+                await Runner(scripted, _clock).RunAsync(queue, job, Worker, CancellationToken.None);
+
+            _clock.Advance(step ?? Hour);
+        }
+    }
+
+    private async Task<IReadOnlyList<Job>> LooksAsync() => [.. (await JobsAsync()).Where(job => job.IsVerification)];
+
+    private Task<string?> FoundAsync() => ScalarAsync<string>(
+        $"SELECT records || ' records, ' || coalesce(missing::text, 'unknown') || ' missing, ' || coalesce(outdated::text, 'unknown') || ' outdated' FROM {Schema}.looks");
+
+    private JobRunner Runner(ScriptedHandler handler, TimeProvider time)
+    {
+        var services = new ServiceCollection().AddSingleton(handler).BuildServiceProvider();
+        return new JobRunner(Store, new RunningJobs(), services.GetRequiredService<IServiceScopeFactory>(), time, new SyncLaneMetrics(), _logs.For<JobRunner>());
+    }
+
+    internal static QueueOptions Orders(bool ordered = false, TimeSpan? every = null, TimeSpan? slice = null) =>
+        new SyncLaneOptions().AddQueue(Queue, queue =>
+        {
+            queue.Ordered = ordered;
+            queue.Windowed<ScriptedHandler>("orders", TimeSpan.FromDays(7), slice ?? TimeSpan.FromDays(7), every, TimeSpan.FromMinutes(5), verify: true);
+        }).Queue(Queue);
+
+    /// <summary>A clock whose measured time moves with it, for pages that take a while.</summary>
+    private sealed class Pages(DateTimeOffset now) : TimeProvider
+    {
+        private DateTimeOffset _now = now;
+
+        public void Advance(TimeSpan by) => _now += by;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override DateTimeOffset GetUtcNow() => _now;
+
+        public override long GetTimestamp() => _now.UtcTicks;
+    }
+}

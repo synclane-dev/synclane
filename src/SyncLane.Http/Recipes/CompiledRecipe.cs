@@ -58,6 +58,7 @@ internal sealed partial class CompiledRecipe
         BodyStrings = bodyStrings;
         Records = records;
         UsesWindow = usesWindow;
+        EndsWindow = endsWindow;
         Paginator = paginator;
         _backward = paginator is NumberedPagination pages ? new BackwardPagination(recipe.Name, pages) : null;
         _readsBackward = endsWindow && recipe.Pagination?.Order is not PageOrder.Forward;
@@ -86,6 +87,9 @@ internal sealed partial class CompiledRecipe
     public WindowFormat WindowFormat => Recipe.Window?.Format ?? WindowFormat.Iso8601;
 
     public bool UsesWindow { get; }
+
+    /// <summary>Whether the recipe sends <c>{{window.end}}</c>, so a window's list holds nothing that changed after it.</summary>
+    public bool EndsWindow { get; }
 
     /// <summary>The names of the owner's values the recipe uses, as in <c>{{owner.region}}</c>.</summary>
     public IReadOnlyList<string> OwnerValues { get; }

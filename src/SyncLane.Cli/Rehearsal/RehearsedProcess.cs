@@ -115,7 +115,7 @@ internal sealed class RehearsedProcess : IAsyncDisposable
                 queue.Concurrency = 2;
                 queue.Owners<OneOwner>();
                 if (settings.HasWindow)
-                    queue.Windowed<HttpRecipeHandler>(JobType, horizon: settings.Horizon, slice: settings.Slice, every: settings.Every, overlap: settings.Overlap);
+                    queue.Windowed<HttpRecipeHandler>(JobType, horizon: settings.Horizon, slice: settings.Slice, every: settings.Every, overlap: settings.Overlap, verify: settings.Verify);
                 else
                     queue.Snapshot<HttpRecipeHandler>(JobType, every: settings.Every);
             });

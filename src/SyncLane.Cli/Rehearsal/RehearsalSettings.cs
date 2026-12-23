@@ -17,6 +17,9 @@ internal sealed record RehearsalSettings(TimeSpan Every, TimeSpan Overlap, TimeS
 
     private const int HistorySlices = 5;
     private static readonly TimeSpan Shortest = TimeSpan.FromHours(6);
+
+    /// <summary>Time for a day-long hole in the API's answers, and for the looks before and after it.</summary>
+    private static readonly TimeSpan ShortestWithLooks = TimeSpan.FromDays(7);
     private static readonly TimeSpan Longest = TimeSpan.FromDays(40);
     private static readonly TimeSpan SafeOverlap = TimeSpan.FromMinutes(10);
 
@@ -25,6 +28,9 @@ internal sealed record RehearsalSettings(TimeSpan Every, TimeSpan Overlap, TimeS
 
     /// <summary>Whether the table marks the records the list no longer has.</summary>
     public bool MarkGone { get; init; }
+
+    /// <summary>Whether the job type looks again at finished days (<c>verify</c>).</summary>
+    public bool Verify { get; init; }
 
     /// <summary>How many records exist before the first job: a few slices of history to load while the rest goes on, or a list short enough to be read on each run.</summary>
     public int HistoryRecords => HasWindow ? 5000 : 500;
@@ -36,7 +42,7 @@ internal sealed record RehearsalSettings(TimeSpan Every, TimeSpan Overlap, TimeS
     /// How long the rehearsal lasts: enough windows for every fault to meet some, long enough for the faults to fit in,
     /// and at most what can be lived in a few minutes, as every heartbeat of a process is a step of its clock.
     /// </summary>
-    public TimeSpan Period => Clamp(Every * Windows, Shortest, Longest);
+    public TimeSpan Period => Clamp(Every * Windows, Verify ? ShortestWithLooks : Shortest, Longest);
 
     public TimeSpan Horizon => Slice * HistorySlices;
 

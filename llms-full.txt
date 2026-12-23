@@ -321,6 +321,7 @@ builder.Services.AddSyncLane(builder.Configuration.GetSection("SyncLane"), lane 
 - A new queue's name starts with the application's name, so it cannot meet another application's on the schema. A queue that already runs keeps its name.
 - `Windowed`: history in slices back to `horizon`, newest first, then one job per `every` from where the data ends.
 - `overlap`: each recurring window starts this much before the last one ended. It catches records that appear late with an older date, so set it to at least the delay the API's documentation states (a recipe with `window.lateBy` logs a warning at start-up when it is shorter), and, when the API pages by number or offset, records that were skipped because others changed while the window was read: a record that leaves its place moves every later one up, and the next page starts a record late. For such an API, set `overlap` to at least `every`, so each record is read by two windows, even after a window that started late and so covered more than a period; a recipe that pages by number over windows with less logs a warning at start-up that says so. History needs no overlap: a recipe that sends `{{window.end}}` reads what is read only once from the last page to the first, which skips nothing. Set `"order": "forward"` in its `pagination` only in the cases [Pagination](recipes.md#pagination) names.
+- `verify: true`, on a `Windowed` type with a handler or with a recipe that uses `WriteToPostgres` (a recipe with a sink of your own is refused, `SL5026`): each finished day is read once more, a day later, and what the first reading missed is stored; the log says how many records that were. It finds what an API left out of its answer for a while, which no `overlap` covers, for about one request per page of changed records and at least one per owner and day. Set it for data that must be complete, such as orders and payments. It does not replace a right `overlap`: what a look finds arrives up to two days late. See [A second look at finished days](planning.md#a-second-look-at-finished-days).
 - `Snapshot`: one job that reads everything, then one per `every`. Its table can mark what the list no longer has ([step 4b](#step-4b-a-recipe)).
 - `Handle`: never planned; runs only when enqueued.
 - Each job type is a handler ([step 4a](#step-4a-a-handler)) or a recipe ([step 4b](#step-4b-a-recipe)), never both. A recipe's job type is declared with `HttpRecipeHandler` and has the recipe's name: `.Windowed<HttpRecipeHandler>("orders", ...)` for `http.Recipe("orders", ...)`.
@@ -624,6 +625,7 @@ The gates of [section 5](#5-prove-it), shorter: the project's tests pass unchang
 | Inserting records | A page that runs twice duplicates them. | Upsert by the record's id. |
 | `overlap` shorter than the delay the API's documentation states for changes to show up | A change that appears after its window was read is never read, unless it changes again. Nothing fails; the record stays old. | `overlap` at least the delay, and the delay in the recipe's `window.lateBy`. |
 | `overlap` shorter than `every` on an API that pages by number or offset | A record that changes while a window is read moves the later ones up, and one is skipped for good. Nothing fails. | `overlap` at least `every`. |
+| Taking an empty list for "nothing changed" | An API with a fault of its own can answer `200` with an empty list. Its window counts as read, and the records in it are missing for good. Nothing fails. | `verify: true` on the windowed type ([step 5](#step-5-declare-the-queue)). |
 | A recipe that pages by number or offset and sends `{{window.start}}` without `{{window.end}}` | History is read once, from the first page to the last: a record that changes meanwhile hides another for good. Every slice also reads everything up to the present. A warning at start-up says so. | Send `{{window.end}}` when the API takes an end; otherwise page by [`changeTime`](recipes.md#paging-by-change-time) when the list can be sorted by when records changed, oldest first, or by a cursor if it has one. |
 | Going live because `synclane test` passed | It shows that the API answers as the recipe says, not that records survive changes, outages and restarts in the months after. | `synclane rehearse` with the settings in the code ([step 5](#step-5-declare-the-queue)). |
 | A slice that takes hours for the biggest owner | A failure late in the slice repeats most of it. | A slice that finishes in minutes at the API's rate. |
@@ -656,6 +658,7 @@ The gates of [section 5](#5-prove-it), shorter: the project's tests pass unchang
 - [ ] Owner keys are stable; owners that share a limit share a lane and a budget key.
 - [ ] Every write is an upsert; a page run twice changes nothing.
 - [ ] `overlap` covers the delay the API's documentation states for changes to show up, and the recipe says it in `window.lateBy`.
+- [ ] Windowed types whose data must be complete are declared with `verify: true`, where [step 5](#step-5-declare-the-queue) allows it.
 - [ ] For every resource it is written down what happens to records the API deletes; full lists use `MarkGone()`, and their queries leave out rows with `gone_at`.
 - [ ] Every recipe passed `synclane rehearse` with the settings it is declared with.
 - [ ] Each handler returns after one page, uses the job's window and cursor, and throws the right exception for `429` and revoked access.
@@ -1093,7 +1096,7 @@ Add `pagination` when one request does not return everything. The job's cursor h
 
 With `page` and `offset`, a window that is read only once is read from its last page to its first. A page number points at a place in a list, not at a record. When a record of a window that has ended changes, it leaves the window and the ones after it move up a place. Read forwards, one of them moves onto a page already read and is skipped, and no later window reads it. Read backwards, it moves onto a page still to come, and at worst is read twice.
 
-- **When:** history (`initial` jobs of a windowed type), and the older parts of a recurring window that was longer than a slice, such as the day so far of an account connected in the afternoon; `Job.WindowReadOnce` says which. The recipe must use `{{window.end}}`: without an end the list goes on to the present, where a change can move a record to either side. A windowed job type whose recipe leaves it out logs a warning at start-up, since its history can then lose records whatever its settings are. Other jobs are read from the first page; for recurring ones an `overlap` of at least `every` [reads each record twice](planning.md).
+- **When:** history (`initial` jobs of a windowed type), and the older parts of a recurring window that was longer than a slice, such as the day so far of an account connected in the afternoon, and the second look at finished days (`verify`); `Job.WindowReadOnce` says which. The recipe must use `{{window.end}}`: without an end the list goes on to the present, where a change can move a record to either side. A windowed job type whose recipe leaves it out logs a warning at start-up, since its history can then lose records whatever its settings are. Other jobs are read from the first page; for recurring ones an `overlap` of at least `every` [reads each record twice](planning.md).
 - **How:** the job asks for pages 1, 2, 4, 8 and so on until one is not full, halves its way to the last full one, and reads back to page 1. That costs up to about twice log₂ of the pages: some 17 requests more for a slice of 365 pages. A slice of one page still takes one request, and one of a few pages can take twice as many as it has.
 - **An API that refuses a page past the last one** with 400, 404, 416 or 422, or answers without the list, works: the refusal narrows the search. If the page right after a full one is refused, the job is abandoned (`SL5110`), as it is when reading forwards: the API may have a depth limit with more records behind it. Cut smaller slices then.
 - **Set `"order": "forward"`** when the API answers a page past the last one with a server error, or when a record can enter a window that has ended, as in a list filtered by creation date and status.
@@ -2093,6 +2096,7 @@ Recipes are checked when they are loaded, and every problem is reported at once.
 | `SL5023` | Configuration | A recipe draws from a budget that is not declared. Found at start-up. | Add `lane.AddBudget("name", ...)` in `AddSyncLane`, or correct `rate.budget`. |
 | `SL5024` | Configuration | A Postgres destination's setting cannot work: the table or schema is not a lower-case identifier, the connection string is empty, a key or version path is not written as `$.name`, or `MarkGone` could not be right: the recipe pages by number or offset or has a window, records are keyed by content, or another job type writes to the table. | Correct the setting in `WriteToPostgres`; the message says which and why. |
 | `SL5025` | Validation | The recipe's `window` cannot work as written: `lateBy` is negative or more than a day. The message names the field. | Write the seconds a change can take to appear in the API's list, from its documentation; see [Changes that show up late](recipes.md#changes-that-show-up-late). |
+| `SL5026` | Configuration | A job type with `verify` writes its records with `WriteTo` or `WriteToHttp`. Only a table SyncLane writes itself can say which records it lacked. | Write the records with `WriteToPostgres`, or leave `verify` out. |
 | `SL5101` | Configuration | The recipe uses `{{window.start}}` or `{{window.end}}`, and the job has no window. | Declare the job type with `Windowed`, or remove the window placeholders. |
 | `SL5102` | Validation | A header would contain a line break once its placeholders were filled, usually from an owner key. The request is not sent. | Remove line breaks from the owner key. |
 | `SL5103` | Configuration | The response has nothing at the `records` path. | Compare the path with a real response. |
@@ -2658,7 +2662,7 @@ builder.Services.AddSyncLane(builder.Configuration.GetSection("SyncLane"), lane 
 }
 ```
 
-- Everything in the table above can be set: top-level settings by name, `Queues:<queue>` for a queue, `Queues:<queue>:Types:<type>` for `Horizon`, `Slice`, `Every`, `Overlap` and `Offset`, and `Budgets:<budget>` for `Limit`, `Per`, `Burst` and `Start`.
+- Everything in the table above can be set: top-level settings by name, `Queues:<queue>` for a queue, `Queues:<queue>:Types:<type>` for `Horizon`, `Slice`, `Every`, `Overlap`, `Offset` and `Verify`, and `Budgets:<budget>` for `Limit`, `Per`, `Burst` and `Start`.
 - Configuration overrides what the code declares and never adds to it. A queue, type, budget or setting the code does not know stops the start with `SL1012`, naming its path, so a typo never passes silently. Every problem is reported at once.
 - Names ignore case, as configuration keys do, so an environment variable such as `SYNCLANE__QUEUES__SHOPS__CONCURRENCY=4` works.
 - Time spans are written `hh:mm:ss` or `d.hh:mm:ss`. A value that cannot be read stops the start with `SL1013`, which names the path but never the value.
@@ -2756,7 +2760,7 @@ Jobs are in `synclane.jobs`. The full definition is in [schema.sql](schema.sql).
 | `owner` | Who the job works for: one connected account. |
 | `lane` | Jobs with the same lane never run at the same time. Defaults to the owner. |
 | `type` | The job type, which selects the handler. |
-| `mode` | `initial` (first load), `recurring` (periodic refresh) or `manual` (enqueued by hand). |
+| `mode` | `initial` (first load), `recurring` (periodic refresh) or `manual` (enqueued by hand, or a [second look](planning.md#a-second-look-at-finished-days)). |
 | `status` | `pending`, `running`, `completed`, `failed`, `deferred` or `abandoned`. |
 | `priority` | Lower runs first: the band of the job's level (urgent, high, normal 0, low) plus the position of the type's declaration, less 1,000,000 when an operator moved the owner forward. |
 | `window_start`, `window_end` | The range the job covers, if it has one. |
@@ -2978,6 +2982,7 @@ You declare each job type as one of two kinds.
 - If `every` is set: one `recurring` job per period whose window starts where coverage ends (minus `overlap`) and ends at the time of planning. When the API pages by number or offset, set `overlap` to at least `every`: records that change while a window is read move the ones after them, and only a second read finds the one skipped. A recipe that does so with less logs a warning at start-up. With such an overlap, a window planned late is read twice as well: a slow page, a rate budget's pause or a restart makes the next window longer than the overlap, so the window after it reaches back to where that one's new part began. Once: the window that reads it again is new for only a period.
 - A recurring window longer than a slice (and the overlap) is cut into parts at multiples of `slice` since 1970, newest first: the first window of a new owner, which starts at midnight, or the one after an outage. A slice is the most one job should read, so a window that grew past it would otherwise run into the page limit, be given up, and hand the same window to the next one. Like history, the older parts are read once.
 - A recipe that pages by number or offset reads a window that is read once from the last page to the first, so that records changing meanwhile make it skip none. For that it must send `{{window.end}}`; one that does not logs a warning at start-up, and pages better by `changeTime` ([Pagination](recipes.md#pagination)).
+- If `verify` is set: a second look at finished days, one `manual` job per owner and day, described [below](#a-second-look-at-finished-days).
 
 ```
 today    = midnight UTC of the current day
@@ -3002,6 +3007,22 @@ if no recurring job of this type is outstanding and none was created in the curr
 `covered`, `from`, the window end before it and the creation times come from the summary; whether a job is outstanding or abandoned comes from the open rows, which clean-up never deletes.
 
 The inserts go through `INSERT ... ON CONFLICT DO NOTHING` on the unique index `(queue, owner, type, dedup_key)`. The key is `initial` for a snapshot, `initial:<window start>` for a slice of history and `recurring:<period start>` for a recurring job, with `/<part start>` added for the older parts of one that was cut. So even if two instances compute the same plan at the same moment, each job is created once.
+
+### A second look at finished days
+
+A window is read, stored and never asked about again, so whatever the API left out of its answer that moment is missing for good, and nothing fails: a list that came back empty with a `200`, or a change that showed up later than `overlap` covers. `verify: true` reads each finished day once more and stores what it finds.
+
+```csharp
+queue.Windowed<HttpRecipeHandler>("orders", horizon: TimeSpan.FromDays(30), slice: TimeSpan.FromDays(7),
+    every: TimeSpan.FromMinutes(15), overlap: TimeSpan.FromMinutes(10), verify: true);
+```
+
+- **What it reads.** From where the last look that saw a record ended up to the end of the day before. A look that got an empty list has confirmed nothing, so the next one covers its days too, up to 30 days back.
+- **What it costs.** One request per page of records changed since the last look, at least one, for each owner and day. An owner whose last look read more than 1,000 records gets one job per `slice` instead of one per day.
+- **When it runs.** Between one and 23 hours after the day and the `overlap` have ended, always at the same time for an owner, so that owners sharing a rate limit do not start together. It waits until the regular windows are through with the day. It has the lowest priority, one runs at a time per queue, and after ten seconds it lets the owner's new data go first.
+- **What it says.** A warning in the log when records were missing or outdated, with how many. A recipe has to send `{{window.end}}` for that: without an end the list also holds what changed a moment ago, so records are stored and not counted. Without `VersionedBy`, a record counts as outdated whenever its JSON differs, also when only a field that changes with every answer does. The `looks` table has the last look of every owner and type.
+- **What it does not see.** Records the API deleted, history, and what the API still leaves out when the look reads it. It starts with the day it is switched on. Where a look keeps finding records, the cause is usually an `overlap` that is too short: raise it, since a record a look finds arrives up to two days late.
+- **Where it works.** Windowed types with `every`, on queues that are not ordered, with records written by `WriteToPostgres` or by a handler of your own. A handler does what it always does; it can say what it found in `JobPage.Missing` and `JobPage.Outdated` when `job.IsVerification` is true.
 
 ## What that gives you
 
@@ -3322,7 +3343,7 @@ All metrics belong to the meter `SyncLane` (`SyncLaneTelemetry.MeterName`). Ever
 | --- | --- | --- |
 | `synclane.job.taken` | `{job}` | Jobs a worker took. |
 | `synclane.job.wait` | `s` | Time between a job becoming due and a worker taking it. Rising wait with idle CPU means too few worker slots, or lanes that are always busy. |
-| `synclane.job.finished` | `{job}` | Runs that ended, with `synclane.job.outcome`: `completed`, `failed`, `deferred`, `abandoned`, `released` (worker stopping), `postponed` (waiting, attempt not counted), `paused` (cut by a pause, attempt not counted) or `lease_lost`. |
+| `synclane.job.finished` | `{job}` | Runs that ended, with `synclane.job.outcome`: `completed`, `failed`, `deferred`, `abandoned`, `released` (worker stopping), `postponed` (waiting, or letting an owner's new data go first; attempt not counted), `paused` (cut by a pause, attempt not counted) or `lease_lost`. |
 | `synclane.job.duration` | `s` | Time from taking a job to the end of the run, with the same outcome tag. |
 | `synclane.page.completed` | `{page}` | Pages a handler returned. |
 | `synclane.page.duration` | `s` | Time a handler took for a page it returned. |

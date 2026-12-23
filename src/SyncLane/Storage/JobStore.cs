@@ -309,6 +309,26 @@ internal sealed class JobStore(NpgsqlDataSource dataSource, JobSql sql) : IAsync
     }
 
     /// <summary>
+    /// Saves a page of a second look with what it found. It wakes no other job after a failed attempt: a look has the
+    /// lowest priority, so new data gets through before it does.
+    /// </summary>
+    public async Task<Hold> CheckpointLookAsync(
+        Job lease, string? cursor, JobPage page, DateTimeOffset now, DateTimeOffset leaseExpiresAt, CancellationToken cancellationToken)
+    {
+        await using var command = Held(sql.CheckpointLook, lease, now);
+        command.Parameters.Add(Text("cursor", cursor));
+        command.Parameters.AddWithValue("processed", page.Processed);
+        command.Parameters.AddWithValue("lease_expires_at", leaseExpiresAt.ToUniversalTime());
+        command.Parameters.AddWithValue("day", SecondLook.DayOf(lease.DedupKey!));
+        command.Parameters.Add(new NpgsqlParameter("missing", NpgsqlDbType.Bigint) { Value = Found(page.Missing) });
+        command.Parameters.Add(new NpgsqlParameter("outdated", NpgsqlDbType.Bigint) { Value = Found(page.Outdated) });
+        return HoldOf(await command.ExecuteScalarAsync(cancellationToken));
+
+        // A page without records found nothing, whether or not its handler can tell.
+        object Found(int? count) => count is { } known ? (long)known : page.Processed == 0 ? 0L : DBNull.Value;
+    }
+
+    /// <summary>
     /// Saves a page and wakes the jobs of the queue that failed before <paramref name="attemptStarted"/>. Returns whether
     /// the job is still held, and how many jobs were woken.
     /// </summary>
@@ -348,6 +368,25 @@ internal sealed class JobStore(NpgsqlDataSource dataSource, JobSql sql) : IAsync
         await using var command = Held(sql.Complete, lease, now);
         AddPages(command, pages);
         return await command.ExecuteScalarAsync(cancellationToken) is 1;
+    }
+
+    /// <summary>
+    /// Completes a job of a second look. Returns <c>null</c> when the lease was lost, and otherwise what the look has
+    /// found up to here: all zero when the owner was forgotten meanwhile.
+    /// </summary>
+    public async Task<LookFound?> CompleteLookAsync(
+        Job lease, DateTimeOffset now, CancellationToken cancellationToken, PagesRun pages = default)
+    {
+        await using var command = Held(sql.CompleteLook, lease, now);
+        AddPages(command, pages);
+        command.Parameters.AddWithValue("few", SecondLook.FewRecords);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await reader.ReadAsync(cancellationToken);
+        return reader.GetInt32(0) == 0
+            ? null
+            : new LookFound(Count(1) ?? 0, Count(2), Count(3));
+
+        long? Count(int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetInt64(ordinal);
     }
 
     /// <summary>Ends an attempt that did not complete: failed, deferred or abandoned.</summary>
@@ -481,10 +520,26 @@ internal sealed class JobStore(NpgsqlDataSource dataSource, JobSql sql) : IAsync
                 reader.IsDBNull(11) ? null : reader.GetFieldValue<long[]>(11))
             {
                 CoveredBefore = Moment(reader, 5),
+                CompletedTo = Moment(reader, 12),
+                OpenRecurringFrom = Moment(reader, 13),
+                Look = Moment(reader, 14) is { } seenTo
+                    ? new LookState(seenTo, Moment(reader, 15)!.Value, Moment(reader, 16), reader.GetBoolean(17), reader.GetBoolean(18), reader.GetBoolean(19))
+                    : null
             };
         }
 
         return coverage;
+    }
+
+    public async Task StartLooksAsync(
+        string queue, IReadOnlyList<(string Owner, string Type)> looks, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        await using var command = dataSource.CreateCommand(sql.StartLooks);
+        command.Parameters.AddWithValue("queue", queue);
+        command.Parameters.AddWithValue("now", Slots.WholeSeconds(now).ToUniversalTime());
+        command.Parameters.Add(Texts("owners", looks.Select(look => look.Owner)));
+        command.Parameters.Add(Texts("types", looks.Select(look => look.Type)));
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public async Task<OwnerProgress> GetProgressAsync(string queue, string owner, CancellationToken cancellationToken)

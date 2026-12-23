@@ -31,6 +31,7 @@ internal static class Migrations
         new(22, "page times", PageTimes),
         new(23, "coverage before", CoverageBefore),
         new(24, "fair lease order", FairLeaseOrder),
+        new(25, "second looks", SecondLooks),
     ];
 
     public static int Latest => All[^1].Version;
@@ -574,5 +575,29 @@ internal static class Migrations
                 next_run_at,
                 id)
             WHERE status <> 'completed';
+        """;
+
+    /// <summary>
+    /// Where the second look of each owner and type stands (<c>verify</c>), and what the latest one found: records read,
+    /// and how many of them the destination lacked or held in an older version; empty when the handler cannot tell. One
+    /// row per owner and type that takes looks. Older instances do not know the table: they run a look's job as any
+    /// other, which stores what it finds, and the next day's look covers the same range again.
+    /// </summary>
+    private static string SecondLooks(string schema) =>
+        $"""
+        CREATE TABLE IF NOT EXISTS {schema}.{JobSql.LooksTableName} (
+            queue     text        NOT NULL,
+            owner     text        NOT NULL,
+            type      text        NOT NULL,
+            seen_to   timestamptz NOT NULL,
+            looked_to timestamptz NOT NULL,
+            small     boolean     NOT NULL DEFAULT false,
+            day       timestamptz,
+            looked_at timestamptz,
+            records   bigint      NOT NULL DEFAULT 0,
+            missing   bigint,
+            outdated  bigint,
+            PRIMARY KEY (queue, owner, type)
+        );
         """;
 }

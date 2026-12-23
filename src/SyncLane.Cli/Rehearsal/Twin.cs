@@ -118,6 +118,9 @@ internal sealed partial class Twin
     /// <summary>When the API is out of reach.</summary>
     public List<(DateTimeOffset From, DateTimeOffset To)> Outages { get; } = [];
 
+    /// <summary>When the API has lost sight of its data: every list is empty, with a 200.</summary>
+    public List<(DateTimeOffset From, DateTimeOffset To)> Blind { get; } = [];
+
     /// <summary>When the API allows less than it says.</summary>
     public List<(DateTimeOffset From, DateTimeOffset To)> Lowered { get; } = [];
 
@@ -249,6 +252,12 @@ internal sealed partial class Twin
             records.RemoveAt(size);
         else if (_short == Shortness.LastRecords && records.Count is > ShortBy and <= LargestPage)
             records.RemoveRange(records.Count - ShortBy, ShortBy);
+
+        if (records.Count > 0 && Blind.Exists(spell => spell.From <= now && now < spell.To))
+        {
+            records.Clear();
+            _shortLists++;
+        }
 
         var next = records.Count > size ? records[^1] : null;
         var more = next is not null;

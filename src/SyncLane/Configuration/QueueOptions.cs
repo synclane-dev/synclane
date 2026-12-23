@@ -93,10 +93,17 @@ public sealed class QueueOptions
     /// <param name="every">How often to pick up what is new. Leave it out for a type that only loads history.</param>
     /// <param name="overlap">How far each new window reaches back into the previous one, to cover late arrivals.</param>
     /// <param name="offset">Shifts the start of each period.</param>
+    /// <param name="verify">
+    /// Look again once a day at what changed since the last look, and store it. This finds what the first reading
+    /// missed, such as records an API left out of its answer for a while, or changes that showed up later than
+    /// <paramref name="overlap"/> covers. It costs about one request per page of records changed that day, at least one,
+    /// so never more than the type asks for already. Not for ordered queues, where a long look would hold up its lane.
+    /// </param>
     public QueueOptions Windowed<THandler>(
-        string type, TimeSpan horizon, TimeSpan slice, TimeSpan? every = null, TimeSpan overlap = default, TimeSpan offset = default)
+        string type, TimeSpan horizon, TimeSpan slice, TimeSpan? every = null, TimeSpan overlap = default, TimeSpan offset = default,
+        bool verify = false)
         where THandler : class, IJobHandler =>
-        Add<THandler>(type, new WindowedRule(horizon, slice, every, overlap, offset));
+        Add<THandler>(type, new WindowedRule(horizon, slice, every, overlap, offset, verify));
 
     /// <summary>Declares a type that is never planned and only runs when enqueued by hand.</summary>
     public QueueOptions Handle<THandler>(string type) where THandler : class, IJobHandler =>
@@ -120,7 +127,11 @@ public sealed class QueueOptions
         Require(ThrottleBaseDelay > TimeSpan.Zero && ThrottleMaxDelay >= ThrottleBaseDelay, nameof(ThrottleMaxDelay), "must not be lower than a positive ThrottleBaseDelay");
 
         foreach (var type in _types)
+        {
             type.Rule?.Validate(Name, type.Name);
+            if (Ordered && type.Rule is WindowedRule { Verify: true })
+                throw new SyncLaneException(SyncLaneErrors.JobTypeSettingInvalid(Name, type.Name, "verify cannot be used on an ordered queue, where a long look would hold up its lane"));
+        }
     }
 
     private QueueOptions Add<THandler>(string type, PlanRule? rule) where THandler : class, IJobHandler

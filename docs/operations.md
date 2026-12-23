@@ -241,7 +241,7 @@ All metrics belong to the meter `SyncLane` (`SyncLaneTelemetry.MeterName`). Ever
 | --- | --- | --- |
 | `synclane.job.taken` | `{job}` | Jobs a worker took. |
 | `synclane.job.wait` | `s` | Time between a job becoming due and a worker taking it. Rising wait with idle CPU means too few worker slots, or lanes that are always busy. |
-| `synclane.job.finished` | `{job}` | Runs that ended, with `synclane.job.outcome`: `completed`, `failed`, `deferred`, `abandoned`, `released` (worker stopping), `postponed` (waiting, attempt not counted), `paused` (cut by a pause, attempt not counted) or `lease_lost`. |
+| `synclane.job.finished` | `{job}` | Runs that ended, with `synclane.job.outcome`: `completed`, `failed`, `deferred`, `abandoned`, `released` (worker stopping), `postponed` (waiting, or letting an owner's new data go first; attempt not counted), `paused` (cut by a pause, attempt not counted) or `lease_lost`. |
 | `synclane.job.duration` | `s` | Time from taking a job to the end of the run, with the same outcome tag. |
 | `synclane.page.completed` | `{page}` | Pages a handler returned. |
 | `synclane.page.duration` | `s` | Time a handler took for a page it returned. |

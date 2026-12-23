@@ -11,7 +11,7 @@ internal sealed class PostgresSinks(SyncLaneOptions engine, TimeProvider time, I
     private readonly ConcurrentDictionary<string, NpgsqlDataSource> _sources = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<PostgresSinkOptions, PostgresWriter> _writers = new();
 
-    public IRecordSink For(PostgresSinkOptions options) => _writers.GetOrAdd(options, Create);
+    public PostgresWriter For(PostgresSinkOptions options) => _writers.GetOrAdd(options, Create);
 
     public async ValueTask DisposeAsync() =>
         await Task.WhenAll(_sources.Values.Select(source => source.DisposeAsync().AsTask()));
@@ -43,6 +43,7 @@ internal sealed partial class PostgresWriter : IRecordSink
     /// <summary>Whether the table has what marks need. Known once <see cref="_isReady"/> is set.</summary>
     private bool _canMark;
     private string _upsert = "";
+    private string _countingUpsert = "";
 
     public PostgresWriter(PostgresSinkOptions options, NpgsqlDataSource source, string schema, bool createTable, TimeProvider time, ILogger logger)
     {
@@ -62,11 +63,7 @@ internal sealed partial class PostgresWriter : IRecordSink
     {
         ArgumentNullException.ThrowIfNull(page);
 
-        var identified = _options.Identity.Identify(page);
-        if (!identified.Succeeded)
-            throw new JobAbandonedException(string.Join("; ", identified.Errors));
-
-        var records = identified.Value!;
+        var records = Identify(page);
 
         // An empty last page still ends a reading of the whole list.
         var reads = _marks is not null && page.OfWholeList;
@@ -76,32 +73,14 @@ internal sealed partial class PostgresWriter : IRecordSink
         await EnsureTableAsync(page.Recipe, cancellationToken);
         reads &= _canMark;
 
-        var keys = new string[records.Count];
-        var bodies = new string[records.Count];
-        var versions = new decimal?[records.Count];
-        for (var index = 0; index < records.Count; index++)
-        {
-            keys[index] = records[index].Key;
-            bodies[index] = records[index].Record.GetRawText();
-            versions[index] = records[index].Version;
-        }
-
         // One round trip and one transaction: a page's keys are stored exactly when its records are.
         var now = _time.GetUtcNow().ToUniversalTime();
         await using var batch = _source.CreateBatch();
         if (records.Count > 0)
         {
-            batch.BatchCommands.Add(new NpgsqlBatchCommand(_upsert)
-            {
-                Parameters =
-                {
-                    new("owner", page.Job.Owner),
-                    new("now", now),
-                    new("keys", NpgsqlDbType.Array | NpgsqlDbType.Text) { Value = keys },
-                    new("records", NpgsqlDbType.Array | NpgsqlDbType.Jsonb) { Value = bodies },
-                    new("versions", NpgsqlDbType.Array | NpgsqlDbType.Numeric) { Value = versions }
-                }
-            });
+            var upsert = new NpgsqlBatchCommand(_upsert);
+            AddRecords(upsert.Parameters, page, records, now);
+            batch.BatchCommands.Add(upsert);
         }
 
         if (!reads)
@@ -112,7 +91,7 @@ internal sealed partial class PostgresWriter : IRecordSink
             return;
         }
 
-        batch.BatchCommands.Add(_marks!.Record(page, keys));
+        batch.BatchCommands.Add(_marks!.Record(page, [.. records.Select(record => record.Key)]));
         if (page is { IsLast: true, ByPlace: false })
             batch.BatchCommands.Add(_marks.Compare(page, now));
 
@@ -137,6 +116,49 @@ internal sealed partial class PostgresWriter : IRecordSink
             LogTooManyMissing(page.Job.Id, page.Recipe, held.Missing, held.Live, _schema, _options.Table);
         else if (verdict is { Marked: > 0 } found)
             LogMarked(found.Marked, page.Recipe, _schema, _options.Table);
+    }
+
+    /// <summary>
+    /// Writes a page of a window that was read before, and says how many of its records the table did not have and how
+    /// many it had as they were. A page written twice counts once, as the second time nothing changes.
+    /// </summary>
+    public async Task<(int Missing, int Outdated)> WriteCountingAsync(RecordPage page, CancellationToken cancellationToken)
+    {
+        var records = Identify(page);
+        if (records.Count == 0)
+            return (0, 0);
+
+        await EnsureTableAsync(page.Recipe, cancellationToken);
+        await using var command = _source.CreateCommand(_countingUpsert);
+        AddRecords(command.Parameters, page, records, _time.GetUtcNow().ToUniversalTime());
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await reader.ReadAsync(cancellationToken);
+        return (reader.GetInt32(0), reader.GetInt32(1));
+    }
+
+    private IReadOnlyList<IdentifiedRecord> Identify(RecordPage page)
+    {
+        var identified = _options.Identity.Identify(page);
+        return identified.Succeeded ? identified.Value! : throw new JobAbandonedException(string.Join("; ", identified.Errors));
+    }
+
+    private static void AddRecords(NpgsqlParameterCollection parameters, RecordPage page, IReadOnlyList<IdentifiedRecord> records, DateTimeOffset now)
+    {
+        var keys = new string[records.Count];
+        var bodies = new string[records.Count];
+        var versions = new decimal?[records.Count];
+        for (var index = 0; index < records.Count; index++)
+        {
+            keys[index] = records[index].Key;
+            bodies[index] = records[index].Record.GetRawText();
+            versions[index] = records[index].Version;
+        }
+
+        parameters.Add(new("owner", page.Job.Owner));
+        parameters.Add(new("now", now));
+        parameters.Add(new("keys", NpgsqlDbType.Array | NpgsqlDbType.Text) { Value = keys });
+        parameters.Add(new("records", NpgsqlDbType.Array | NpgsqlDbType.Jsonb) { Value = bodies });
+        parameters.Add(new("versions", NpgsqlDbType.Array | NpgsqlDbType.Numeric) { Value = versions });
     }
 
     /// <summary>Creates the table on the first page, or checks it exists when <c>CreateSchema</c> is off. Once per process.</summary>
@@ -168,6 +190,7 @@ internal sealed partial class PostgresWriter : IRecordSink
                 await EnsureMarksAsync(cancellationToken);
 
             _upsert = Upsert(_table, _canMark);
+            _countingUpsert = Counting(_upsert);
             LogReady(recipe, _schema, _options.Table, _options.Identity.Description, _options.Identity.Version ?? "none");
             _isReady = true;
         }
@@ -209,6 +232,16 @@ internal sealed partial class PostgresWriter : IRecordSink
         FROM unnest(@keys, @records, @versions) AS u(key, record, version)
         ON CONFLICT (owner, key) DO UPDATE
         {(marks ? GoneMarks.UpsertChange : UpsertChange)}
+        """;
+
+    /// <summary><c>xmax</c> is 0 only on a row the statement inserted; a row it leaves alone is not returned.</summary>
+    private static string Counting(string upsert) =>
+        $"""
+        WITH stored AS (
+            {upsert}
+            RETURNING t.xmax = 0 AS added
+        )
+        SELECT (count(*) FILTER (WHERE added))::int, (count(*) FILTER (WHERE NOT added))::int FROM stored
         """;
 
     private const string UpsertChange =
