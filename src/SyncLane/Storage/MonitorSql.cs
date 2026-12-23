@@ -1,3 +1,5 @@
+using SyncLane.Planning;
+
 namespace SyncLane.Storage;
 
 /// <summary>
@@ -515,7 +517,8 @@ internal sealed class MonitorSql
 
         // A sync-now covers from where the owner's completed data reaches to now; a type without windows (no planned
         // coverage) is fetched whole. One waits per owner and type: a later call stretches its window to now instead of
-        // adding another. A failed one is left to its back-off. The lane is the owner's, from its newest job.
+        // adding another. A failed one is left to its back-off. The lane is the owner's own, from
+        // its newest job, which may be a slice of history in a lane beside it.
         SyncNow =
             $"""
             WITH known AS (
@@ -543,7 +546,7 @@ internal sealed class MonitorSql
                 INSERT INTO {jobs}
                     (queue, owner, lane, type, mode, status, priority, window_start, window_end, dedup_key, requested_by, next_run_at, created_at, updated_at)
                 SELECT @queue, @owner,
-                       coalesce((SELECT lane FROM {jobs} WHERE queue = @queue AND owner = @owner ORDER BY id DESC LIMIT 1), @owner),
+                       coalesce((SELECT regexp_replace(lane, '{WindowedRule.LaneMark}[0-9]+$', '') FROM {jobs} WHERE queue = @queue AND owner = @owner ORDER BY id DESC LIMIT 1), @owner),
                        @type, 'manual', 'pending', @priority,
                        CASE WHEN k.covered_to IS NULL THEN NULL ELSE coalesce(k.completed_to, k.covered_to) END,
                        CASE WHEN k.covered_to IS NULL THEN NULL ELSE @now END,

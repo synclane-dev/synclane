@@ -43,6 +43,53 @@ public class WorkerTests : PostgresTest
     }
 
     [PostgresFact]
+    public async Task Slices_of_one_owner_run_at_once_up_to_what_the_type_allows()
+    {
+        var probe = new LaneProbe();
+        using var host = Host(
+            services => services.AddSingleton(probe).AddSingleton(new FixedOwners([new("store-1")])),
+            queue =>
+            {
+                queue.Concurrency = 6;
+                queue.Owners<FixedOwners>();
+                queue.Windowed<ProbeHandler>("orders", TimeSpan.FromDays(720), TimeSpan.FromDays(30), parallel: 3);
+            });
+
+        await host.StartAsync();
+        await WaitAsync(all => all.Count == 24 && all.All(job => job.Status == JobStatus.Completed));
+        var progress = await host.Services.GetRequiredService<ISyncLane>().GetProgressAsync(Queue, "store-1");
+        await host.StopAsync();
+
+        Assert.Equal(1, probe.MostPerLane);
+        Assert.InRange(probe.MostOverall, 2, 3);
+        Assert.Equal(new OwnerProgress(24, 24, 0, 0), progress.Value);
+    }
+
+    [PostgresFact]
+    public async Task A_job_created_before_the_process_listens_does_not_wait_for_the_poll()
+    {
+        using var host = Host(
+            services => services.AddSingleton(new Calls()),
+            queue => queue.Handle<OnePageHandler>("orders"),
+            poll: TimeSpan.FromMinutes(10));
+        var feed = host.Services.GetRequiredService<Monitoring.JobChangeFeed>();
+        await host.StartAsync();
+        await feed.ListeningAsync(CancellationToken.None).WaitAsync(Patience);
+
+        feed.SetListening(false);
+        await Task.Delay(TimeSpan.FromMilliseconds(300));
+        await host.Services.GetRequiredService<ISyncLane>()
+            .EnqueueAsync(new NewJob { Queue = Queue, Owner = new JobOwner("store-1"), Type = "orders" });
+        await Task.Delay(TimeSpan.FromMilliseconds(300));
+        var unheard = Assert.Single(await JobsAsync()).Status;
+        feed.SetListening(true);
+
+        await WaitAsync(all => all.All(job => job.Status == JobStatus.Completed));
+        await host.StopAsync();
+        Assert.Equal(JobStatus.Pending, unheard);
+    }
+
+    [PostgresFact]
     public async Task Stopping_the_host_hands_running_jobs_back_so_the_next_start_continues_them()
     {
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

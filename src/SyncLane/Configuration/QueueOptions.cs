@@ -101,11 +101,18 @@ public sealed class QueueOptions
     /// missed: a job at a time, with rests that keep it to at most a fifth of the requests of the regular windows. Not for
     /// ordered queues, where a long look would hold up its lane.
     /// </param>
+    /// <param name="parallel">
+    /// How many slices of one owner's history may be read at once, from 1 (the default) to 100. One at a time sends one request at a
+    /// time, so an API that takes 300 ms to answer gets about three a second, whatever it allows. Raise it when the
+    /// API allows more, together with <see cref="Concurrency"/>, whose slots the slices use, and give the recipe a rate
+    /// budget. Slices read at once can bring an old and a new copy of a record in either order, so the
+    /// destination must compare versions. Not for ordered queues.
+    /// </param>
     public QueueOptions Windowed<THandler>(
         string type, TimeSpan horizon, TimeSpan slice, TimeSpan? every = null, TimeSpan overlap = default, TimeSpan offset = default,
-        bool verify = false)
+        bool verify = false, int parallel = 1)
         where THandler : class, IJobHandler =>
-        Add<THandler>(type, new WindowedRule(horizon, slice, every, overlap, offset, verify));
+        Add<THandler>(type, new WindowedRule(horizon, slice, every, overlap, offset, verify, parallel));
 
     /// <summary>Declares a type that is never planned and only runs when enqueued by hand.</summary>
     public QueueOptions Handle<THandler>(string type) where THandler : class, IJobHandler =>
@@ -133,6 +140,8 @@ public sealed class QueueOptions
             type.Rule?.Validate(Name, type.Name);
             if (Ordered && type.Rule is WindowedRule { Verify: true })
                 throw new SyncLaneException(SyncLaneErrors.JobTypeSettingInvalid(Name, type.Name, "verify cannot be used on an ordered queue, where a long look would hold up its lane"));
+            if (Ordered && type.Rule is WindowedRule { Parallel: > 1 })
+                throw new SyncLaneException(SyncLaneErrors.JobTypeSettingInvalid(Name, type.Name, "parallel cannot be used on an ordered queue, which takes an owner's jobs one after another"));
         }
     }
 

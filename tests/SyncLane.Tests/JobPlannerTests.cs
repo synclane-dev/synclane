@@ -28,6 +28,37 @@ public class JobPlannerTests
     }
 
     [Fact]
+    public void Slices_read_at_once_are_dealt_over_the_owner_s_lane_and_the_lanes_beside_it()
+    {
+        var queue = Queue(options => options.Windowed<OrderHandler>("orders", TimeSpan.FromDays(150), TimeSpan.FromDays(30), every: TimeSpan.FromHours(1), parallel: 3));
+
+        var missing = JobPlanner.Plan(queue, new JobOwner("store-1", "seller-a"), _ => TypeCoverage.None, Now);
+
+        Assert.Equal(["seller-a", "seller-a/history-1", "seller-a/history-2", "seller-a", "seller-a/history-1"],
+            missing.Where(job => job.Mode == JobMode.Initial).Select(job => job.Lane));
+        Assert.Equal("seller-a", Assert.Single(missing, job => job.Mode == JobMode.Recurring).Lane);
+        Assert.All(missing, job => Assert.Equal("store-1", job.Owner));
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(101, false)]
+    [InlineData(2, true)]
+    public void Slices_at_once_that_cannot_work_stop_the_start(int parallel, bool ordered)
+    {
+        var queue = Queue(options =>
+        {
+            options.Ordered = ordered;
+            options.Windowed<OrderHandler>("orders", TimeSpan.FromDays(60), TimeSpan.FromDays(30), parallel: parallel);
+        });
+
+        var exception = Assert.Throws<SyncLaneException>(queue.Validate);
+
+        Assert.Equal(SyncErrorCodes.JobTypeSettingInvalid, Assert.Single(exception.Errors).Code);
+        Assert.Contains("parallel", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void History_is_anchored_to_the_day_so_the_time_of_the_call_does_not_matter()
     {
         var queue = Queue(options => options.Windowed<OrderHandler>("orders", TimeSpan.FromDays(60), TimeSpan.FromDays(30)));

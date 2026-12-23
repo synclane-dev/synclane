@@ -40,7 +40,21 @@ internal sealed partial class RecipeCheck(IEnumerable<SyncLaneOptions> engine, R
         WarnOfNumberedWindows(declared.Select(type => (type.Queue, type.Description)));
         WarnOfLateChanges(declared.Select(type => (type.Queue, type.Description)));
         WarnOfMarksNeverMade(declared.Select(type => (type.Queue, type.Description)));
+        WarnOfParallelWithoutVersion(declared.Select(type => (type.Queue, type.Description)));
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// A record that changes while history is read can be in two slices. Read one after the other, the copy stored last
+    /// is the newer one; read at once, either can be last.
+    /// </summary>
+    private void WarnOfParallelWithoutVersion(IEnumerable<(string Queue, JobTypeDescription Type)> declared)
+    {
+        foreach (var (queue, type) in declared)
+        {
+            if (type.Parallel > 1 && recipes.TryGet(type.Name, out var binding) && binding.Postgres is { KeepsNewest: false })
+                LogParallelWithoutVersion(type.Name, queue, type.Parallel);
+        }
     }
 
     /// <summary>
@@ -127,4 +141,7 @@ internal sealed partial class RecipeCheck(IEnumerable<SyncLaneOptions> engine, R
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Job type {JobType} on queue {Queue} reads a list in which a change can take {LateBy} to show up, as its recipe's window.lateBy says, but its windows overlap by {Overlap}. A change that shows up after the window it belongs to was read is never read, unless it changes again. Set overlap to at least {LateBy} in Windowed(...).")]
     private partial void LogLateChanges(string jobType, string queue, TimeSpan lateBy, TimeSpan overlap);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Job type {JobType} on queue {Queue} reads {Parallel} slices of an owner's history at once, but its table does not compare versions. Of a record that changes meanwhile, the older copy can be stored last. Name the field that says when a record changed with VersionedBy(...).")]
+    private partial void LogParallelWithoutVersion(string jobType, string queue, int parallel);
 }

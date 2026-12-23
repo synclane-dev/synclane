@@ -22,6 +22,17 @@ public class SyncNowTests : PostgresTest
     }
 
     [PostgresFact]
+    public async Task A_sync_now_runs_in_the_owner_s_own_lane_when_its_newest_job_is_in_one_beside_it()
+    {
+        await LoadHistoryAsync(new JobOwner("a", Lane: "account-1"));
+        await ExecuteAsync($"UPDATE {Schema}.jobs SET lane = 'account-1/history-2' WHERE id = (SELECT max(id) FROM {Schema}.jobs)");
+
+        var id = (await Monitor().SyncNowAsync(Queue, "a", "orders")).GetValueOrThrow();
+
+        Assert.Equal("account-1", (await JobAsync(id)).Lane);
+    }
+
+    [PostgresFact]
     public async Task A_burst_of_calls_is_one_job_stretched_to_the_last_call_until_it_starts()
     {
         await LoadHistoryAsync(new JobOwner("a"));

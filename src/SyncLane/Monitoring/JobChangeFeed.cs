@@ -59,6 +59,12 @@ internal sealed partial class JobChangeFeed(
         private set => _state = value;
     }
 
+    /// <summary>
+    /// Raised each time the connection starts to listen. What changed before that was announced to nobody, so whoever
+    /// waits for changes has to look once now.
+    /// </summary>
+    internal event Action? Started;
+
     /// <summary>Whether listening is on, whether or not the connection is open yet.</summary>
     internal bool Listens => _on;
 
@@ -256,6 +262,7 @@ internal sealed partial class JobChangeFeed(
                 State = FeedState.Listening;
                 _listeningNow.TrySetResult();
                 LogListening(_channel);
+                Started?.Invoke();
 
                 // Sequential: waiting for notifications on one connection.
                 while (!stopping.IsCancellationRequested)

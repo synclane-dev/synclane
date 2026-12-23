@@ -112,7 +112,8 @@ public sealed partial class SyncLaneOptions
                 {
                     Every = type.Rule?.Every,
                     Overlap = (type.Rule as Planning.WindowedRule)?.Overlap,
-                    Verify = type.Rule is Planning.WindowedRule { Verify: true }
+                    Verify = type.Rule is Planning.WindowedRule { Verify: true },
+                    Parallel = (type.Rule as Planning.WindowedRule)?.Parallel ?? 1
                 }).ToList()))
             .ToList();
 

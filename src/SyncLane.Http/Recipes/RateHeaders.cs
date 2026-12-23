@@ -36,7 +36,7 @@ internal sealed partial class RateHeaders(
             errors.Add(HttpErrors.RateInvalid(recipe, "headers.limitWindow", "needs headers.limit"));
 
         var limitFormat = headers.LimitFormat ?? RateLimitFormat.Number;
-        if (headers.Limit is not null && limitFormat == RateLimitFormat.Number && headers.LimitWindow is not (>= 1 and <= MaxLimitWindow))
+        if (headers.Limit is not null && limitFormat != RateLimitFormat.Ietf && headers.LimitWindow is not (>= 1 and <= MaxLimitWindow))
         {
             errors.Add(HttpErrors.RateInvalid(
                 recipe, "headers.limitWindow", $"must be the seconds the limit counts over, 1 to {MaxLimitWindow}, as the API's documentation states it"));
@@ -73,7 +73,19 @@ internal sealed partial class RateHeaders(
         if (limitFormat == RateLimitFormat.Ietf)
             return Joined(response, limit) is { } field && Policy(field) is { } policy ? policy : null;
 
-        return First(response, limit) is { } text && Number(text) is > 0 and var value ? new RateLimitReading(value, limitWindow) : null;
+        if (First(response, limit) is not { } text)
+            return null;
+
+        if (limitFormat == RateLimitFormat.UsedOfLimit)
+        {
+            var slash = text.IndexOf('/', StringComparison.Ordinal);
+            if (slash <= 0)
+                return null;
+
+            text = text[(slash + 1)..];
+        }
+
+        return Number(text) is > 0 and var value ? new RateLimitReading(value, limitWindow) : null;
     }
 
     /// <summary>

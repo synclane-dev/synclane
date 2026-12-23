@@ -49,6 +49,7 @@ public class SettingsTests
             ["SyncLane:Queues:orders:Types:orders:Overlap"] = "00:02:00",
             ["SyncLane:Queues:orders:Types:orders:Offset"] = "00:01:00",
             ["SyncLane:Queues:orders:Types:orders:Verify"] = "true",
+            ["SyncLane:Queues:orders:Types:orders:Parallel"] = "3",
             ["SyncLane:Queues:orders:Types:products:Every"] = "06:00:00",
             ["SyncLane:Queues:orders:Types:products:Offset"] = "02:00:00",
             ["SyncLane:Budgets:api:Limit"] = "45",
@@ -70,7 +71,7 @@ public class SettingsTests
             (4, 7, TimeSpan.FromMinutes(10), TimeSpan.FromSeconds(30), TimeSpan.FromHours(2), TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(10)),
             (queue.Concurrency, queue.MaxAttempts, queue.LeaseDuration, queue.RetryBaseDelay, queue.RetryMaxDelay, queue.ThrottleBaseDelay, queue.ThrottleMaxDelay));
         Assert.Equal(
-            new WindowedRule(TimeSpan.FromDays(730), TimeSpan.FromDays(7), TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(1), Verify: true),
+            new WindowedRule(TimeSpan.FromDays(730), TimeSpan.FromDays(7), TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(1), Verify: true, Parallel: 3),
             queue.Find("orders")!.Rule);
         Assert.Equal(new SnapshotRule(TimeSpan.FromHours(6), TimeSpan.FromHours(2)), queue.Find("products")!.Rule);
         Assert.Equal(new BudgetDescription("api", 45, TimeSpan.FromSeconds(30), 5, 0.25), Assert.Single(options.DescribeBudgets()));

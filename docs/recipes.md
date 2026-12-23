@@ -645,6 +645,26 @@ lane.AddBudget("example-shop", limit: 2, per: TimeSpan.FromSeconds(1), burst: 40
   - When nothing is documented, declare a generous ceiling and a lower `start`, such as `AddBudget("example-shop", limit: 20, per: TimeSpan.FromSeconds(1), start: 0.25)`. The rate climbs while the API accepts and backs off when it refuses.
   - Learning needs requests to learn from: a few hundred. For an operation allowed once a minute, declare its documented rate.
 
+### Using all of the limit
+
+A budget keeps requests under the limit; it does not send them faster. How much of the limit a first load uses depends on three settings:
+
+- **`burst`**: what the API takes at once. Left out, it is 1, and a bucket of 40 stays unused.
+- **`parallel`** in `Windowed(...)`, with `queue.Concurrency`: how many slices of an owner's history are read at once. Pages of one slice follow each other, so one slice sends one request at a time: about 3 a second when an answer takes 300 ms, whatever the limit is. To fill a limit, take its requests per second times the seconds an answer takes, and some to spare.
+- **`slice`**: every slice costs a request, empty ones too.
+
+Measured with an API on the same machine that answers in 300 ms and limits as a bucket does, 250 records a page, changes spread evenly over the year; no request got a `429`:
+
+| Load | Limit | `parallel` | Slices | Time |
+| --- | --- | --- | --- | --- |
+| 50,000 records | 400 at once, then 20 a second | 1 | 30 days | 64 s |
+| 50,000 records | the same | 10 | 30 days | 11 s |
+| 250,000 records | the same | 10 | 10 days | 36 s |
+| 10,000 records | 40 at once, then 2 a second | 1 | 1 year | 13 s |
+| 10,000 records | the same | 4 | 30 days | 6 s |
+
+A limit that differs per account, by its plan for example, is best read from the API's answers: declare the lowest one, name the header in `headers.limit`, and the rate climbs to what the account has.
+
 ### Reading what the API says
 
 Many APIs say on every answer how many requests are left, and when more come. Name those headers, and the budget stops at zero instead of running into a `429`, and notices when another app on the same account spends the same quota:
@@ -663,8 +683,8 @@ Many APIs say on every answer how many requests are left, and when more come. Na
 | `headers.reset` | The header with when more requests come. Not with `ietf`. |
 | `headers.resetFormat` | `seconds` from now (default), `unix` seconds, `unix-ms`, or `http-date`. Times are measured against the answer's `Date` header when it has one, so the API's clock and yours need not agree. |
 | `headers.limit` | The header with the API's limit, such as `X-Rate-Limit-Limit`. |
-| `headers.limitFormat` | `number` (default, such as `40`), or `ietf`: the `RateLimit-Policy` field of the IETF draft, such as `"default";q=100;w=60` (100 requests per 60 seconds). Of several policies the tightest counts. |
-| `headers.limitWindow` | The seconds the limit counts over, 1 to 86,400, from the API's documentation: `60` for "40 a minute", `1` for "0.5 a second". Required with `number`, since a bare number does not say its window. Not with `ietf`, which carries its own. |
+| `headers.limitFormat` | `number` (default, such as `40`), `used/limit` (such as `32/40`: 40), or `ietf`: the `RateLimit-Policy` field of the IETF draft, such as `"default";q=100;w=60` (100 requests per 60 seconds). Of several policies the tightest counts. |
+| `headers.limitWindow` | The seconds the limit counts over, 1 to 86,400, from the API's documentation: `60` for "40 a minute", `1` for "0.5 a second". For a bucket, the seconds a full one takes to empty: `20` for 40 at 2 a second. Required with `number` and `used/limit`, which do not say their window. Not with `ietf`, which carries its own. |
 
 What SyncLane does with them:
 
@@ -681,7 +701,7 @@ Examples from public documentation. Check the API's own page: these change.
 | ShipStation v1 | `{ "remaining": "X-Rate-Limit-Remaining", "reset": "X-Rate-Limit-Reset" }` |
 | GitHub | `{ "remaining": "x-ratelimit-remaining", "reset": "x-ratelimit-reset", "resetFormat": "unix" }` |
 | Walmart Marketplace | `{ "remaining": "x-current-token-count" }` |
-| Shopify REST Admin | `{ "remaining": "X-Shopify-Shop-Api-Call-Limit", "remainingFormat": "used/limit" }` |
+| Shopify REST Admin | `{ "remaining": "X-Shopify-Shop-Api-Call-Limit", "remainingFormat": "used/limit", "limit": "X-Shopify-Shop-Api-Call-Limit", "limitFormat": "used/limit", "limitWindow": 20 }`: 40 at 2 a second, or 400 at 20 on Plus, so 20 seconds either way |
 | ShipStation v1, with its limit | `{ "remaining": "X-Rate-Limit-Remaining", "reset": "X-Rate-Limit-Reset", "limit": "X-Rate-Limit-Limit", "limitWindow": 60 }` |
 | An API following the IETF draft | `{ "remaining": "RateLimit", "remainingFormat": "ietf", "limit": "RateLimit-Policy", "limitFormat": "ietf" }` |
 
