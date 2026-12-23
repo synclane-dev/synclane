@@ -18,13 +18,21 @@ The assistant runs where it already runs, with your own account. SyncLane calls 
   "mcpServers": {
     "synclane": {
       "command": "dnx",
-      "args": ["SyncLane.Cli", "--yes", "mcp"]
+      "args": ["SyncLane.Cli@0.15.0", "--yes", "mcp"]
     }
   }
 }
 ```
 
-Name a version, as in `"SyncLane.Cli@0.15.0"`, to keep every machine on the same one. Without the .NET SDK, run it in Docker from the repository's `Dockerfile`: build it once with `docker build -t synclane-mcp https://github.com/synclane-dev/synclane.git`, then use `"command": "docker", "args": ["run", "-i", "--rm", "-v", "${PWD}:/recipes", "synclane-mcp"]`; the recipes are read and written in the folder mounted at `/recipes`.
+In Claude Code, one command in the project's folder writes that file as `.mcp.json`:
+
+```bash
+claude mcp add --scope project synclane -- dnx SyncLane.Cli@0.15.0 --yes mcp
+```
+
+Start `claude` in that folder and approve the server when it asks; until then `claude mcp list` calls it pending. From then on it says whether the server answers.
+
+Keep the version in the command, and raise it to upgrade. Without one, `dnx` runs whichever version the machine already has, however old, and only a machine that has none gets the latest. Without the .NET SDK, run it in Docker from the repository's `Dockerfile`: build it once with `docker build -t synclane-mcp https://github.com/synclane-dev/synclane.git`, then use `"command": "docker", "args": ["run", "-i", "--rm", "-v", "${PWD}:/recipes", "synclane-mcp"]`; the recipes are read and written in the folder mounted at `/recipes`.
 
 To have the command in your terminal as well, install it once instead:
 
@@ -70,6 +78,56 @@ The tools read and write recipes only in the folder the assistant starts the ser
 | `synclane_explain_error` | What a code such as `SL5106` means and how to fix it. | No |
 
 The tools run the same code as the commands, so they return what the commands print and nothing more: field names, counts and comments, never a record, a cursor, a URL's key or a credential. Most assistants ask you before they call a tool that reaches the network.
+
+## An example from start to finish
+
+You have an ASP.NET Core application with a PostgreSQL connection string named `Default`, and the server is connected as above, with [`SYNCLANE_REHEARSAL_DB`](#rehearsing-the-recipe) set. You ask:
+
+> Keep the issues of the GitLab project gitlab-org/cli in a table of our database, with SyncLane. The list is public: `curl 'https://gitlab.com/api/v4/projects/gitlab-org%2Fcli/issues?updated_after=2026-12-01T00:00:00Z&per_page=100'`
+
+What the assistant does, and what you see:
+
+1. **Reads the guide** with `synclane_recipe_guide`.
+2. **Drafts the recipe** with `synclane_init`. It sends your curl once and writes `recipes/gitlab-issues.jsonc`, with a comment beside every guess. From GitLab's documentation the assistant adds what a curl cannot show: `updated_before`, so that a window has an end, and the order, `order_by=updated_at` and `sort=asc`.
+3. **Tests it** with `synclane_test`: two pages of 100 records, `$.id` is unique, and the API goes by `$.updated_at`.
+4. **Rehearses it** with `synclane_rehearse` and the settings the job type will have, until it says `PASSED`.
+5. **Adds the packages** `SyncLane` and `SyncLane.Http`, **and registers the recipe** in `Program.cs`:
+
+   ```csharp
+   builder.Services.AddSyncLane(lane =>
+   {
+       lane.ConnectionString = builder.Configuration.GetConnectionString("Default")!;
+       lane.AddBudget("gitlab", limit: 5, per: TimeSpan.FromSeconds(1));
+       lane.AddQueue("gitlab", queue =>
+       {
+           queue.Owners<GitLabProject>();
+           queue.Windowed<HttpRecipeHandler>("issues", horizon: TimeSpan.FromDays(3650), slice: TimeSpan.FromDays(90),
+               every: TimeSpan.FromMinutes(15), overlap: TimeSpan.FromMinutes(15), verify: true);
+       });
+   });
+
+   builder.Services.AddSyncLaneHttp(http =>
+       http.Recipe("issues", File.ReadAllText("recipes/gitlab-issues.jsonc"))
+           .WriteToPostgres("gitlab_issues", table => table.KeyedBy("$.id").VersionedBy("$.updated_at")));
+   ```
+
+   ```csharp
+   public sealed class GitLabProject : IOwnerSource
+   {
+       public Task<IReadOnlyList<JobOwner>> GetOwnersAsync(string queue, CancellationToken cancellationToken) =>
+           Task.FromResult<IReadOnlyList<JobOwner>>([new JobOwner("gitlab-org/cli")]);
+   }
+   ```
+
+6. **Runs the application.** SyncLane creates its tables, loads the history and then picks up what changed every 15 minutes, for as long as the application runs. Compare the count with the API's own:
+
+   ```sql
+   SELECT count(*) FROM synclane.gitlab_issues;
+   ```
+
+In a run of this example in December 2026, the 2,181 issues were in the table within a minute of the application's start, and GitLab gave the same count.
+
+What is left to you: read the recipe and the code, and decide how often it runs. GitLab's list needs no key here. For an API that does, see [Keeping credentials out of the conversation](#keeping-credentials-out-of-the-conversation) for the assistant's part, and [the credential store](recipes.md#the-credential-store) for your application's.
 
 ## Rehearsing the recipe
 
@@ -120,7 +178,7 @@ If you paste a curl with the token in it into the conversation, the assistant's 
   "mcpServers": {
     "shop": {
       "command": "dnx",
-      "args": ["SyncLane.Cli", "--yes", "mcp", "--server", "https://app.example.com/synclane/read"],
+      "args": ["SyncLane.Cli@0.15.0", "--yes", "mcp", "--server", "https://app.example.com/synclane/read"],
       "env": { "SYNCLANE_SERVER_BEARER": "${SHOP_MONITOR_BEARER}" }
     }
   }
@@ -160,7 +218,7 @@ The address must be https, except on your own machine. The assistant cannot chan
 Codes are enough for SyncLane's own errors. An exception of your own handler shows only its type, and an assistant that knows customers by key has to be told who is who. Where your agreement with the provider allows it, include more in the arguments:
 
 ```json
-"args": ["SyncLane.Cli", "--yes", "mcp", "--server", "https://app.example.com/synclane/read", "--include", "names", "text"]
+"args": ["SyncLane.Cli@0.15.0", "--yes", "mcp", "--server", "https://app.example.com/synclane/read", "--include", "names", "text"]
 ```
 
 | Value | What it adds | What to know first |
