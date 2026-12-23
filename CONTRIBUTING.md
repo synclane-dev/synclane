@@ -21,14 +21,14 @@ dotnet test
 
 The build treats warnings as errors.
 
-About half of the tests need PostgreSQL. They are skipped unless `SYNCLANE_TEST_DB` holds a connection string, and CI always runs them, so a pull request that only passes the unit tests is not finished yet. CI runs them on PostgreSQL 14 to 18. Each test creates a schema of its own and drops it afterwards.
+About half of the tests need PostgreSQL. They are skipped unless `SYNCLANE_TEST_DB` holds a connection string, and CI always runs them, so a pull request that only passes the unit tests is not finished yet. CI runs them on PostgreSQL 14 to 18, and the rehearsals (`RehearsalTests`), which take minutes, only on 18. Each test creates a schema of its own and drops it afterwards.
 
 ```bash
 docker run -d --name synclane-test -e POSTGRES_HOST_AUTH_METHOD=trust -p 5432:5432 postgres:17
 SYNCLANE_TEST_DB="Host=localhost;Username=postgres;Database=postgres" dotnet test
 ```
 
-CI also runs every test through PgBouncer in transaction mode, which many installations put in front of PostgreSQL. To do the same, point `SYNCLANE_TEST_DB` at the pooler and `SYNCLANE_TEST_LISTEN_DB` at the server itself: the tests that listen for job changes need a connection that can listen, as `ListenConnectionString` gives one in production.
+CI also runs every test but the rehearsals through PgBouncer in transaction mode, which many installations put in front of PostgreSQL. To do the same, point `SYNCLANE_TEST_DB` at the pooler and `SYNCLANE_TEST_LISTEN_DB` at the server itself: the tests that listen for job changes need a connection that can listen, as `ListenConnectionString` gives one in production.
 
 ```bash
 SYNCLANE_TEST_DB="Host=localhost;Port=6432;Username=postgres;Database=postgres" \
@@ -54,7 +54,9 @@ A pull request is merged when all of these pass:
 
 | Check | What it does |
 | --- | --- |
-| PostgreSQL 14 to 18 | Builds and runs every test against each supported PostgreSQL. |
+| PostgreSQL 14 to 18 | Builds and runs every test but the rehearsals against each supported PostgreSQL. |
+| Through PgBouncer | The same tests, through PgBouncer in transaction mode. |
+| Rehearsals | Lives the rehearsed weeks of `synclane rehearse` on PostgreSQL 18, faults included. |
 | Unit tests on Windows | Builds and runs the tests that need no database. The same tests run on macOS after a merge and every week, in a workflow of their own. |
 | Packages | Packs the four packages, fails on a dependency with a known vulnerability, and checks that every library the `SyncLane.Cli` tool carries is listed in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt). |
 | Signed off (DCO) | Every commit has a `Signed-off-by:` line with its author's email. |
