@@ -8,6 +8,8 @@ internal sealed partial class RecordPath
 {
     public const string Root = "$";
 
+    private static readonly JsonElement NoRecords = JsonDocument.Parse("[]").RootElement.Clone();
+
     private readonly string[] _segments;
 
     private RecordPath(string text, string[] segments)
@@ -41,11 +43,18 @@ internal sealed partial class RecordPath
         return true;
     }
 
-    /// <summary>The array at this path, or why there is none.</summary>
+    /// <summary>
+    /// The array at this path, or why there is none. An answer that is <c>{}</c> holds no records: some APIs leave an empty
+    /// list out, and with nothing else to say that is all that is left. Anything beside a missing list may be an error.
+    /// </summary>
     public SyncResult<JsonElement> Find(JsonElement root, string recipe)
     {
         if (!TryFind(root, out var current))
-            return SyncResult<JsonElement>.Failure(HttpErrors.RecordsNotFound(recipe, Text));
+        {
+            return root.ValueKind == JsonValueKind.Object && !root.EnumerateObject().Any()
+                ? SyncResult<JsonElement>.Success(NoRecords)
+                : SyncResult<JsonElement>.Failure(HttpErrors.RecordsNotFound(recipe, Text));
+        }
 
         return current.ValueKind == JsonValueKind.Array
             ? SyncResult<JsonElement>.Success(current)

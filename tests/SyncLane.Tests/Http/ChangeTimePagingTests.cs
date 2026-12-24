@@ -147,6 +147,12 @@ public class ChangeTimePagingTests
         Assert.Contains("pagination.fromLastRecord", abandoned.Message);
     }
 
+    /// <summary>With only a has-more flag to go by, an API that leaves an empty list out leaves the flag out too.</summary>
+    [Fact]
+    public async Task An_answer_that_is_an_empty_object_is_the_last_page() =>
+        Assert.Equal(new JobPage(null, 0),
+            await RunAsync(FakeApi.Json("{}"), """{ "type": "changeTime", "fromLastRecord": "updated_at", "hasMore": "$.more" }""", cursor: null));
+
     [Fact]
     public async Task A_cursor_of_another_paging_type_ends_the_job()
     {

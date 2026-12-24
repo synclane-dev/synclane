@@ -236,7 +236,7 @@ Every problem is reported before anything runs. `AddSyncLaneHttp` throws one `Sy
 
 | Answer | Outcome | Code |
 | --- | --- | --- |
-| 2xx | Records go to the sink; the job completes. | |
+| 2xx | Records go to the sink; the job completes. An answer that is only `{}` has no records: some APIs leave an empty list out. | |
 | 429 | The job waits for `Retry-After` (at most `MaxRetryAfter`), or for the reset the recipe's [rate headers](#reading-what-the-api-says) give (at least a second), or the queue's throttle delay, and continues. With a [rate budget](#rate-budgets), the whole budget pauses for everyone on the key, and the job waits as long as the pause. | `SL5105` |
 | 403 with `Retry-After`, or whose declared remaining header says 0 | The same as 429. Some APIs answer a spent limit with 403. | `SL5105` |
 | 429 or such a 403, with a rate budget | The job gives its slot back for the budget's pause without using an attempt: the budget keeps the API safe, and pacing is not failing. | `SL5105` |
@@ -251,7 +251,7 @@ Every problem is reported before anything runs. `AddSyncLaneHttp` throws one `Sy
 | Other 4xx | Abandoned: retrying gets the same answer. | `SL5110` |
 | Larger than `MaxResponseBytes` | Abandoned. | `SL5112` |
 | Not valid JSON | Retried. | `SL5113` |
-| Nothing at the records path | Retried; some APIs answer 200 with an error now and then. | `SL5103`, `SL5104` |
+| Nothing at the records path, in an answer that holds something else | Retried; some APIs answer 200 with an error now and then. | `SL5103`, `SL5104` |
 | No credential for the owner, or one that lacks a value | Abandoned before anything is sent. | `SL5119`, `SL5120` |
 | The token endpoint refuses, or answers without a usable token | Abandoned. | `SL5121`, `SL5123` |
 | The token endpoint answers 408, 429 or 5xx, times out or cannot be reached | Retried, or waits after 429. | `SL5122` |

@@ -1024,7 +1024,7 @@ Every problem is reported before anything runs. `AddSyncLaneHttp` throws one `Sy
 
 | Answer | Outcome | Code |
 | --- | --- | --- |
-| 2xx | Records go to the sink; the job completes. | |
+| 2xx | Records go to the sink; the job completes. An answer that is only `{}` has no records: some APIs leave an empty list out. | |
 | 429 | The job waits for `Retry-After` (at most `MaxRetryAfter`), or for the reset the recipe's [rate headers](#reading-what-the-api-says) give (at least a second), or the queue's throttle delay, and continues. With a [rate budget](#rate-budgets), the whole budget pauses for everyone on the key, and the job waits as long as the pause. | `SL5105` |
 | 403 with `Retry-After`, or whose declared remaining header says 0 | The same as 429. Some APIs answer a spent limit with 403. | `SL5105` |
 | 429 or such a 403, with a rate budget | The job gives its slot back for the budget's pause without using an attempt: the budget keeps the API safe, and pacing is not failing. | `SL5105` |
@@ -1039,7 +1039,7 @@ Every problem is reported before anything runs. `AddSyncLaneHttp` throws one `Sy
 | Other 4xx | Abandoned: retrying gets the same answer. | `SL5110` |
 | Larger than `MaxResponseBytes` | Abandoned. | `SL5112` |
 | Not valid JSON | Retried. | `SL5113` |
-| Nothing at the records path | Retried; some APIs answer 200 with an error now and then. | `SL5103`, `SL5104` |
+| Nothing at the records path, in an answer that holds something else | Retried; some APIs answer 200 with an error now and then. | `SL5103`, `SL5104` |
 | No credential for the owner, or one that lacks a value | Abandoned before anything is sent. | `SL5119`, `SL5120` |
 | The token endpoint refuses, or answers without a usable token | Abandoned. | `SL5121`, `SL5123` |
 | The token endpoint answers 408, 429 or 5xx, times out or cannot be reached | Retried, or waits after 429. | `SL5122` |
@@ -2469,7 +2469,7 @@ Recipes are checked when they are loaded, and every problem is reported at once.
 | `SL5026` | Configuration | A job type with `verify` writes its records with `WriteTo` or `WriteToHttp`. Only a table SyncLane writes itself can say which records it lacked. | Write the records with `WriteToPostgres`, or leave `verify` out. |
 | `SL5101` | Configuration | The recipe uses `{{window.start}}` or `{{window.end}}`, and the job has no window. | Declare the job type with `Windowed`, or remove the window placeholders. |
 | `SL5102` | Validation | A header would contain a line break once its placeholders were filled, usually from an owner key. The request is not sent. | Remove line breaks from the owner key. |
-| `SL5103` | Configuration | The response has nothing at the `records` path. | Compare the path with a real response. |
+| `SL5103` | Configuration | The response has nothing at the `records` path, but holds something else. An answer that is only `{}` is not an error: it has no records. | Compare the path with a real response. |
 | `SL5104` | Configuration | The `records` path leads to an object or a value, not an array. | Point the path at the list itself. |
 | `SL5105` | Throttled | The API answered 429, or 403 with `Retry-After` or with a declared remaining header of 0. The job waits for `Retry-After`, cut to `MaxRetryAfter`, or for the reset the recipe's rate headers give, or for the queue's throttle delay. With a rate budget the job is postponed for the budget's pause and the attempt does not count. | Nothing, unless it keeps happening: then lower `Concurrency` or widen `every`. |
 | `SL5106` | Unauthorized | The API answered 401, or 403 without a sign of a spent limit. The job is abandoned at once: the same credentials will not work on the next try. | Fix the owner's credentials, then requeue. |

@@ -76,6 +76,10 @@ internal sealed class ChangeTimePagination(string recipe, string changedAt, Reco
         if (hasMore is not null && hasMore.TryFind(answer.Root, out var flag) && flag.ValueKind is JsonValueKind.True or JsonValueKind.False)
             return SyncResult<bool>.Success(flag.ValueKind == JsonValueKind.True);
 
+        // An API that leaves an empty list out of its answer leaves the flag out too.
+        if (answer.Root.ValueKind == JsonValueKind.Object && !answer.Root.EnumerateObject().Any())
+            return SyncResult<bool>.Success(false);
+
         return size is { } full
             ? SyncResult<bool>.Success(answer.Records.GetArrayLength() >= full)
             : SyncResult<bool>.Failure(HttpErrors.CursorValueInvalid(recipe, "hasMore", "true or false"));

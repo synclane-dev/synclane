@@ -30,6 +30,27 @@ public class PagingTests
         Assert.Equal(new JobPage(null, 0), await RunAsync(FakeApi.Json("""{ "items": [] }"""), pagination, cursor: "1"));
     }
 
+    /// <summary>A window in which nothing changed, from an API that leaves the empty list out.</summary>
+    [Theory]
+    [InlineData("""{ "type": "page", "param": "page" }""")]
+    [InlineData("""{ "type": "offset", "param": "offset", "size": 3 }""")]
+    [InlineData("""{ "type": "cursor", "param": "cursor", "from": "$.next" }""")]
+    [InlineData("""{ "type": "cursor", "param": "cursor", "fromLastRecord": "id", "hasMore": "$.more" }""")]
+    [InlineData("""{ "type": "nextUrl", "from": "$.next" }""")]
+    public async Task An_answer_that_is_an_empty_object_is_the_last_page_and_has_no_records(string pagination)
+    {
+        var written = -1;
+
+        var page = await RunAsync(FakeApi.Json("{}"), pagination, cursor: null, sink: (records, _) =>
+        {
+            written = records.Count;
+            return Task.CompletedTask;
+        });
+
+        Assert.Equal(new JobPage(null, 0), page);
+        Assert.Equal(0, written);
+    }
+
     [Fact]
     public async Task Offsets_move_by_the_records_read()
     {
