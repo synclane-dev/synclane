@@ -23,7 +23,15 @@ This is why **coverage does not look at status**. A slice of history that was ab
 
 ## What should exist
 
-You declare each job type as one of two kinds.
+You declare each job type as one of two kinds. A queue can hold both:
+
+```csharp
+lane.AddQueue("shop.stores", queue => queue
+    .Owners<ConnectedShops>()
+    .Snapshot<ProductHandler>("products", every: TimeSpan.FromHours(6))
+    .Windowed<OrderHandler>("orders", horizon: TimeSpan.FromDays(730), slice: TimeSpan.FromDays(30),
+        every: TimeSpan.FromMinutes(15), overlap: TimeSpan.FromMinutes(10), verify: true));
+```
 
 **Snapshot**: a type that reads everything on each run, like a product list.
 
@@ -76,6 +84,16 @@ queue.Windowed<HttpRecipeHandler>("orders", horizon: TimeSpan.FromDays(30), slic
 - **When it runs.** Between one and 23 hours after the day and the `overlap` have ended, always at the same time for an owner, so that owners sharing a rate limit do not start together. It waits until the regular windows are through with the day. It has a low priority, one runs at a time per queue, and after ten seconds it lets the owner's new data go first.
 - **What it says.** A warning in the log when records were missing or outdated, with how many. A recipe has to send `{{window.end}}` for that: without an end the list also holds what changed a moment ago, so records are stored and not counted. Without `VersionedBy`, a record counts as outdated whenever its JSON differs, also when only a field that changes with every answer does. The monitor shows the latest look of every owner and type (`LastLook` of `GetFreshnessAsync`) and what was missing from each day (`Missing` of `GetVolumeAsync`); an owner nobody looked at has no `LastLook`, and a look that read no records has confirmed nothing.
 - **Asked for.** `monitor.VerifyAsync(queue, owner, type)` looks at one owner now, at the last seven days or from a moment you give, at most 30 days ago. It reads up to where the regular windows are through, this morning included. The planner makes its jobs in its next round, one per `slice` (per week for an owner of few records), at normal priority, and new data still goes first. While history of that time is loading it waits, since a record that has not been read yet is not missing. One is under way at a time per owner and type; another call returns it. `LastVerification` of `GetFreshnessAsync` has what it found. It leaves the daily look and its counts as they are.
+
+  ```csharp
+  // Leave out "from" for the last seven days.
+  var look = await monitor.VerifyAsync("shop.stores", owner: shop.Id.ToString(), type: "orders",
+      from: DateTimeOffset.UtcNow.AddDays(-20), by: user.Id);
+
+  if (!look.Succeeded)   // SL3020: the type is declared without verify: true
+      Console.Error.WriteLine($"{look.Error!.Code}: {look.Error.Message}");
+  ```
+
 - **All of history, slowly.** The daily look starts with the day it is switched on. What the first load of history missed lies further back, so the whole history is read again too, oldest first, one job at a time. After each page it lets five periods of `every` pass, so it adds at most a fifth to the requests of the owner's regular windows, however large the account: with `every` at 15 minutes and 100 records a page, 1,000 records take half a day, 10,000 about five days and 100,000 about 52. The next scan begins once that is done, a week after the last one began at the earliest. Jobs cover several slices where there is little to read, and one where there is much. A scan begins when history has loaded and the first daily look is through, runs behind everything else, daily looks included, and leaves out what you marked with `MarkLoadedAsync`. It needs a recipe that sends `{{window.end}}`, or a handler that sets `JobPage.Missing`. The log says at its end how many records were missing.
 - **What it does not see.** Records the API deleted, and what the API still leaves out when it is read again. Where daily looks keep finding records, the cause is usually an `overlap` that is too short: raise it, since a record a look finds arrives up to two days late. `GetProblemsAsync` says so with `SL4004` once a type lacked records on three or more of the last seven days. An API with one bad day does not reach that, and neither may a single small account whose records are rarely late.
 - **Where it works.** Windowed types with `every`, on queues that are not ordered, with records written by `WriteToPostgres` or by a handler of your own. A handler does what it always does; it can say what it found in `JobPage.Missing` and `JobPage.Outdated` when `job.IsVerification` is true.
@@ -144,9 +162,35 @@ And the window of a recurring job is derived from the jobs table (where coverage
 
 - **A new job type**: declare it. Owners that are already connected get it on the next round.
 - **A longer horizon**: change the number. The gap is filled, existing slices are untouched.
+
+  ```csharp
+  // It was horizon: TimeSpan.FromDays(60). The next round adds the 670 days that are missing, for every owner.
+  queue.Windowed<OrderHandler>("orders", horizon: TimeSpan.FromDays(730), slice: TimeSpan.FromDays(30),
+      every: TimeSpan.FromMinutes(15), overlap: TimeSpan.FromMinutes(10));
+  ```
+
 - **A different slice length**: existing slices stay as they are; only ranges that are not covered yet are cut with the new length.
 - **Do not add an early return to the planner.** It is the one thing that breaks repeatability.
 - **Do not filter coverage by status.** It collides with retry and requeue.
 - **Do not deduplicate recurring jobs by window.** It can lock an owner out for good.
 - **Moving from another system**: call `MarkLoadedAsync` with the ranges it already loaded, before the planner runs for those owners. Only what is older and what came after is fetched. See [operations.md](operations.md#moving-from-another-system).
+
+  ```csharp
+  var result = await syncLane.MarkLoadedAsync("shop.stores",
+  [
+      new LoadedRange
+      {
+          Owner = new JobOwner(shop.Id.ToString(), Name: shop.Name),
+          Type = "orders",
+          Start = new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero),
+          End = new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero)
+      }
+  ]);
+  result.ThrowIfFailed();
+  ```
+
 - **An owner that is gone for good**: call `ForgetOwnerAsync`. Deleting its rows by hand leaves the summary behind, and if the owner came back its history would never be loaded again.
+
+  ```csharp
+  await syncLane.ForgetOwnerAsync("shop.stores", shop.Id.ToString());   // leave it out of the owner source first
+  ```

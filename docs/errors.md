@@ -15,6 +15,61 @@ The first digit is the area:
 
 `SyncErrorCodes` and `HttpErrorCodes` hold every code as a constant. A test checks that each one is listed on this page.
 
+## Handling an error in code
+
+A call to `ISyncLane` or `ISyncLaneMonitor` returns its error. Branch on the code, not on the message:
+
+```csharp
+var result = await syncLane.EnqueueAsync(new NewJob
+{
+    Queue = "shop.stores",
+    Owner = new JobOwner(shop.Id.ToString(), Name: shop.Name),
+    Type = "invoice-upload",
+    DedupKey = $"invoice:{invoice.Id}"
+});
+
+if (!result.Succeeded && result.Error!.Code != SyncErrorCodes.JobAlreadyExists)   // SL3101: asked twice, sent once
+    Console.Error.WriteLine($"{result.Error.Code}: {result.Error.Message}");
+```
+
+A job that failed has its code in the `error` column. The monitor groups the jobs by code, and gives them all fresh attempts after a fix; they go on from their saved cursors:
+
+```csharp
+var problems = await monitor.GetProblemsAsync("shop.stores");
+
+foreach (var problem in problems.GetValueOrThrow())
+    Console.WriteLine($"{problem.Code}: {problem.Jobs} jobs of {problem.Owners} owners, such as: {problem.Example}");
+
+// Once the cause is fixed. After SL5106, for example, when the shops' credentials are renewed:
+await monitor.RequeueByCodeAsync("shop.stores", HttpErrorCodes.Unauthorized, by: user.Id);
+```
+
+A registration that avoids the errors a first recipe most often meets:
+
+```csharp
+builder.Services.AddSyncLane(lane =>
+{
+    lane.ConnectionString = builder.Configuration.GetConnectionString("Postgres")!;   // SL1001 without it
+
+    // SL5023: the name must be the one in the recipe's "rate": { "budget": "example-shop" }.
+    lane.AddBudget("example-shop", limit: 2, per: TimeSpan.FromSeconds(1), burst: 40);
+
+    lane.AddQueue("shop.recipes", queue => queue
+        .Owners<ConnectedShops>()
+        // SL5101: a recipe with {{window.start}} needs Windowed; Snapshot has no window.
+        .Windowed<HttpRecipeHandler>("orders", horizon: TimeSpan.FromDays(365), slice: TimeSpan.FromDays(30),
+            every: TimeSpan.FromMinutes(15), overlap: TimeSpan.FromMinutes(15), verify: true));
+});
+
+builder.Services.AddSyncLaneHttp(http =>
+{
+    http.Credentials<ShopCredentials>();
+    http.Recipe("orders", File.ReadAllText("recipes/orders.jsonc"))
+        // SL5026: verify needs a table SyncLane writes itself, not WriteTo or WriteToHttp.
+        .WriteToPostgres("shop_orders", table => table.VersionedBy("$.updated_at"));
+});
+```
+
 ## Configuration
 
 | Code | Kind | Cause | Fix |

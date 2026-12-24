@@ -653,6 +653,56 @@ A budget keeps requests under the limit; it does not send them faster. How much 
 - **`parallel`** in `Windowed(...)`, with `queue.Concurrency`: how many slices of an owner's history are read at once. Pages of one slice follow each other, so one slice sends one request at a time: about 3 a second when an answer takes 300 ms, whatever the limit is. To fill a limit, take its requests per second times the seconds an answer takes, and some to spare.
 - **`slice`**: every slice costs a request, empty ones too.
 
+All three together, for an API that takes 40 requests at once and then 2 a second:
+
+```csharp
+builder.Services.AddSyncLane(lane =>
+{
+    lane.ConnectionString = builder.Configuration.GetConnectionString("Postgres")!;
+
+    // What the API's documentation says: 40 requests at once, then 2 a second.
+    lane.AddBudget("example-shop", limit: 2, per: TimeSpan.FromSeconds(1), burst: 40);
+
+    lane.AddQueue("shop.products", queue =>
+    {
+        queue.Concurrency = 4;   // slots for the slices read at once
+        queue.Owners<ConnectedShops>()
+            .Windowed<HttpRecipeHandler>("products", horizon: TimeSpan.FromDays(3650), slice: TimeSpan.FromDays(90),
+                every: TimeSpan.FromMinutes(15), overlap: TimeSpan.FromMinutes(15), parallel: 4);
+    });
+});
+
+builder.Services.AddSyncLaneHttp(http =>
+{
+    http.Credentials<ShopCredentials>();
+    http.Recipe("products", File.ReadAllText("recipes/products.jsonc"))   // with "rate": { "budget": "example-shop" }
+        .WriteToPostgres("shop_products", table => table.VersionedBy("$.updated_at"));   // parallel slices need the version
+});
+```
+
+Ten years in slices of 90 days are 41 requests, so for an account with few records the burst covers nearly all of them. On a real Shopify store with 120 products, these settings read ten years of history in 4 seconds. With slices of 30 days, no `burst` and no `parallel` it took 75.
+
+For an API that takes 400 at once and then 20 a second, more slices are read at once, and they can be shorter:
+
+```csharp
+lane.AddBudget("example-shop", limit: 20, per: TimeSpan.FromSeconds(1), burst: 400);
+
+lane.AddQueue("shop.products", queue =>
+{
+    queue.Concurrency = 10;
+    queue.Owners<ConnectedShops>()
+        .Windowed<HttpRecipeHandler>("products", horizon: TimeSpan.FromDays(3650), slice: TimeSpan.FromDays(30),
+            every: TimeSpan.FromMinutes(15), overlap: TimeSpan.FromMinutes(15), parallel: 10);
+});
+```
+
+`Concurrency` counts the jobs of every owner. To load several accounts at once at this speed, multiply `parallel` by how many. How far an account is:
+
+```csharp
+var progress = (await syncLane.GetProgressAsync("shop.products", shop.Id.ToString())).GetValueOrThrow();
+Console.WriteLine($"{progress.Completed} of {progress.Total} slices loaded");
+```
+
 Measured with an API on the same machine that answers in 300 ms and limits as a bucket does, 250 records a page, changes spread evenly over the year; no request got a `429`:
 
 | Load | Limit | `parallel` | Slices | Time |

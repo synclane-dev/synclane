@@ -4,6 +4,7 @@
     The C# examples of docs/integrating.md, as an application would hold them, compiled with the solution. The types
     the guide takes from the application (its DbContext, API client, repositories, test helpers) are stand-ins in
     StandIns.cs. ConventionTests checks that every example of the guide appears here unchanged.
+    PageExamples.cs holds those of docs/recipes.md (using all of the limit), docs/planning.md and docs/errors.md.
   -->
   <PropertyGroup>
     <RootNamespace>GuideExamples</RootNamespace>

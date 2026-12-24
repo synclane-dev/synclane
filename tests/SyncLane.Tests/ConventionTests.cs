@@ -27,10 +27,20 @@ public partial class ConventionTests
         .SelectMany(list => list.GetFields(BindingFlags.Public | BindingFlags.Static))
         .Where(constant => constant.IsLiteral);
 
-    [Fact]
-    public void Every_example_of_the_integration_guide_is_compiled_with_the_solution()
+    [Theory]
+    [InlineData("integrating.md", null, null)]
+    [InlineData("recipes.md", "### Using all of the limit", "### Reading what the API says")]
+    [InlineData("planning.md", null, "## Three mistakes this design exists to prevent")]   // which shows code not to write
+    [InlineData("planning.md", "## Before you change something", null)]
+    [InlineData("errors.md", null, null)]
+    public void The_examples_of_a_page_are_compiled_with_the_solution(string page, string? from, string? until)
     {
-        var guide = File.ReadAllText(Path.Combine(Root, "docs", "integrating.md"));
+        var guide = File.ReadAllText(Path.Combine(Root, "docs", page));
+        if (until is not null)
+            guide = guide[..IndexOf(until)];
+        if (from is not null)
+            guide = guide[IndexOf(from)..];
+
         var examples = Normalized(string.Join('\n', Directory
             .EnumerateFiles(Path.Combine(Root, "tests", "SyncLane.Guide"), "*.cs", SearchOption.AllDirectories)
             .Where(path => !path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}"))
@@ -41,8 +51,15 @@ public partial class ConventionTests
 
         Assert.NotEmpty(blocks);
         Assert.True(missing.Count == 0,
-            "These examples of docs/integrating.md are not in tests/SyncLane.Guide, so nothing compiles them. Copy each " +
-            "into Examples.cs as it is written:\n\n" + string.Join("\n---\n", missing));
+            $"These examples of docs/{page} are not in tests/SyncLane.Guide, so nothing compiles them. Copy each into " +
+            "Examples.cs or PageExamples.cs as it is written:\n\n" + string.Join("\n---\n", missing));
+
+        int IndexOf(string heading)
+        {
+            var index = guide.IndexOf($"\n{heading}\n", StringComparison.Ordinal);
+            Assert.True(index >= 0, $"docs/{page} has no heading \"{heading}\".");
+            return index;
+        }
 
         static string Normalized(string code) =>
             string.Join('\n', code.Split('\n').Select(line => line.Trim()).Where(line => line.Length > 0));
