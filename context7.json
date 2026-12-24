@@ -1,7 +1,7 @@
 {
   "$schema": "https://context7.com/schema/context7.json",
-  "url": "https://context7.com/ferhatblnk/synclane",
-  "public_key": "pk_xddl0BKwZiRAiOZDduZld",
+  "url": "https://context7.com/synclane-dev/synclane",
+  "public_key": "pk_SHFGkLJVeuPDyvCSswHf4",
   "projectTitle": "SyncLane for .NET",
   "description": "A .NET library that runs sync jobs against other people's APIs from one PostgreSQL table: history loaded in slices, periodic refreshes, a cursor saved after every page, retries and leases, rate limits shared across instances, a monitor over HTTP, and declarative HTTP recipes written from a curl.",
   "folders": [
