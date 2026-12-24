@@ -107,7 +107,7 @@ builder.Services.AddSyncLaneHttp(http =>
 
 ### With a handler
 
-For anything a recipe does not cover (multi-step reports, GraphQL, your own client), a handler does one page and says where the next one starts:
+For anything a recipe does not cover (multi-step reports, lists inside lists, your own client), a handler does one page and says where the next one starts:
 
 ```csharp
 lane.AddQueue("shops", queue =>

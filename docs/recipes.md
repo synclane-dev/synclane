@@ -30,10 +30,12 @@ flowchart LR
   - a `Link` header;
   - a next URL, or by number when that URL or the `Link` header holds a page number;
   - a cursor, or `has_more` with the last record's id;
-  - the page or offset already in the query;
-- which query values are the time window, and in which format;
+  - the page or offset already in the request;
+- which values are the time window, and in which format;
 - the rate headers the API sends;
 - whether every record has a unique `id`, and which field carries its version.
+
+It looks for these in the query and in the curl's JSON body alike.
 
 Each field it inferred has a comment above it saying why. Notes at the top say what is left for you, such as declaring the rate budget.
 
@@ -494,7 +496,65 @@ The next cursor is worked out before the sink runs, so a page whose next step ca
 
 With `nextUrl` and `linkHeader`, pages after the first are called exactly as the API wrote the URL; the recipe's `query` is not added again. Headers and body are sent with every page.
 
-Not supported yet: a page number, offset or cursor that the API expects in the body or in a header rather than in the query, as GraphQL APIs often do. Such APIs need a hand-written handler for now.
+Not supported yet: a page number, offset or cursor that the API expects in a header. Such APIs need a hand-written handler for now.
+
+### Paging in the body
+
+A search that is a `POST` often takes its cursor in the JSON body. Write `param` as the place in the body, from `$.` on, in the same way as `from` names a place in the answer:
+
+```jsonc
+{
+  "name": "example-shop/customers",
+  "request": {
+    "method": "POST",
+    "url": "https://api.example-shop.com/v2/customers/search",
+    "body": {
+      "query": {
+        "filter": { "updated_at": { "start_at": "{{window.start}}", "end_at": "{{window.end}}" } }
+      }
+    }
+  },
+  "records": "$.customers",
+  "window": { "lateBy": 60 },
+  "pagination": { "type": "cursor", "param": "$.cursor", "from": "$.cursor", "size": 100, "sizeParam": "$.limit" }
+}
+```
+
+The first request has no cursor in it, and each one after it has the cursor of the page before.
+
+- **Every type with a parameter can do it**: `page`, `offset` and `cursor`, and `sizeParam` with any type that has one. `param` and `sizeParam` are apart from each other: one can be in the body and the other in the query.
+- **Types are kept.** A page number, an offset and a size are JSON numbers. A cursor goes back as it came: a string as a string, a number as a number.
+- **Objects on the way are made** when the body does not have them, so `$.page.after` works with a body of `{}`.
+- **Set it in one place.** A body that already has a value there is an error (`SL5017`), except for `null`, which is replaced. A `param` in the body also needs `"method": "POST"` and a `body`, if only `{}`.
+
+**A GraphQL query** that lists one thing works the same way, through its variables:
+
+```jsonc
+{
+  "name": "example-shop/orders",
+  "request": {
+    "method": "POST",
+    "url": "https://api.example-shop.com/graphql",
+    "body": {
+      "query": "query($first: Int, $after: String, $since: Time) { orders(first: $first, after: $after, updatedAfter: $since) { nodes { id updatedAt total } pageInfo { endCursor hasNextPage } } }",
+      "variables": { "since": "{{window.start}}" }
+    }
+  },
+  "records": "$.data.orders.nodes",
+  "pagination": {
+    "type": "cursor",
+    "param": "$.variables.after",
+    "from": "$.data.orders.pageInfo.endCursor",
+    "hasMore": "$.data.orders.pageInfo.hasNextPage",
+    "size": 100,
+    "sizeParam": "$.variables.first"
+  }
+}
+```
+
+Two things differ from other APIs:
+- **Only the outer list is paged.** A list inside a record, such as an order's lines, comes with as many items as the query asks for. When it can have more, use a handler.
+- **Many GraphQL APIs answer an error with `200`**, also when you send too much. SyncLane then finds no records, and the attempt fails with `SL5103` and is tried again after the queue's delay. It does not know that it was asked to slow down, so set the [rate budget](#rate-budgets) below what the API allows.
 
 ## Authentication
 
@@ -771,7 +831,7 @@ How far it goes:
 | `request.hosts` | no | For a host made from the owner's values: every host it may be. See [A host per owner](#a-host-per-owner). |
 | `request.query` | no | Parameters added to the URL. Values are strings and may contain placeholders. |
 | `request.headers` | no | Request headers. Values may contain placeholders. `Host`, `Content-Length`, `Transfer-Encoding` and `Connection` cannot be set; `Authorization` and `Proxy-Authorization` are refused, because credentials never go in a recipe. |
-| `request.body` | no | A JSON body, for `POST` only. Placeholders are filled in string values. |
+| `request.body` | no | A JSON body, for `POST` only. Placeholders are filled in string values. [Paging](#paging-in-the-body) can put its values in it. |
 | `request.allowHttp` | no | Allow a plain `http` URL, and a plain `http` token URL. For local test servers only. |
 | `records` | no | Where the array of records is in the answer: `$` (default) for the root, or `$.data.items`. Property names only. |
 | `window.format` | no | How `{{window.start}}` and `{{window.end}}` are written. Default `iso8601`. |

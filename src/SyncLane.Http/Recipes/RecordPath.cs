@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 
 namespace SyncLane.Http;
 
-/// <summary>Where the records are in a JSON answer: <c>$</c>, or <c>$.data.items</c>. Only property names, no filters.</summary>
+/// <summary>A place in JSON, such as where the records are in an answer: <c>$</c>, or <c>$.data.items</c>. Only property names, no filters.</summary>
 internal sealed partial class RecordPath
 {
     public const string Root = "$";
@@ -17,6 +17,9 @@ internal sealed partial class RecordPath
     }
 
     public string Text { get; }
+
+    /// <summary>The property names from the root on.</summary>
+    public IReadOnlyList<string> Names => _segments;
 
     /// <summary>Reads <paramref name="text"/>, or returns <c>null</c> when it is not in the supported syntax.</summary>
     public static RecordPath? Parse(string? text)

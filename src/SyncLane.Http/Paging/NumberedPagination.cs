@@ -4,7 +4,7 @@ using System.Text.Json;
 namespace SyncLane.Http;
 
 /// <summary>
-/// A page number or a record offset in a query parameter. The last page is the first one shorter than the page size,
+/// A page number or a record offset in a query parameter or the body. The last page is the first one shorter than the page size,
 /// or, without a size, the first empty one.
 /// </summary>
 /// <remarks>
@@ -19,7 +19,7 @@ namespace SyncLane.Http;
 /// <see cref="BackwardPagination"/>, which reads the same pages in the other direction.</para>
 /// </remarks>
 internal sealed class NumberedPagination(
-    string recipe, bool isOffset, string param, long start, int? size, string? sizeParam) : IPaginator
+    string recipe, bool isOffset, PagingParam param, long start, int? size, string? sizeParam) : IPaginator
 {
     /// <summary>Marks the cursors of a job that already started again once.</summary>
     private const char Restarted = 'r';
@@ -59,11 +59,8 @@ internal sealed class NumberedPagination(
 
     private PageRequest At(long value)
     {
-        List<KeyValuePair<string, string>> query = [new(param, value.ToString(CultureInfo.InvariantCulture))];
-        if (sizeParam is not null)
-            query.Add(new(sizeParam, size!.Value.ToString(CultureInfo.InvariantCulture)));
-
-        return new PageRequest(query, null);
+        var page = param.With(PageRequest.None, value.ToString(CultureInfo.InvariantCulture));
+        return sizeParam is null ? page : page with { Query = [.. page.Query, new(sizeParam, size!.Value.ToString(CultureInfo.InvariantCulture))] };
     }
 
     private bool TryRead(string? cursor, out long current, out bool restarted)

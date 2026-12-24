@@ -219,6 +219,100 @@ public class ProbeTests
         Assert.Contains(hint, error.Message);
     }
 
+    [Fact]
+    public void A_search_in_the_body_gives_a_recipe_that_pages_and_sends_its_window_there()
+    {
+        var probed = Probe("""
+            curl https://api.example-shop.com/v2/customers/search -H 'Content-Type: application/json' -d '{
+              "limit": 2, "query": { "filter": { "updated_at": { "start_at": "2026-10-01T00:00:00Z", "end_at": "2026-10-02T00:00:00Z" } }, "sort": { "order": "ASC" } } }'
+            """,
+            """{ "customers": [{ "id": "a", "updated_at": "2026-10-01T09:00:00Z" }, { "id": "b", "updated_at": "2026-10-01T10:00:00Z" }], "cursor": "abc" }""");
+
+        Assert.Equal(new HttpRecipePagination { Type = PaginationType.Cursor, Param = "$.cursor", From = "$.cursor", Size = 2, SizeParam = "$.limit" }, probed.Recipe.Pagination);
+        Assert.Equal(
+            """{"query":{"filter":{"updated_at":{"start_at":"{{window.start}}","end_at":"{{window.end}}"}},"sort":{"order":"ASC"}}}""",
+            probed.Recipe.Request.Body!.Value.GetRawText());
+        Assert.Contains("$.query.filter.updated_at.end_at looks like the end", probed.Comments["request.body"]);
+        Written(probed);
+    }
+
+    [Theory]
+    [InlineData("""{ "page": 1, "pageSize": 50 }""", PaginationType.Page, "$.page", "$.pageSize")]
+    [InlineData("""{ "paging": { "offset": 0, "limit": 50 } }""", PaginationType.Offset, "$.paging.offset", "$.paging.limit")]
+    [InlineData("""{ "starting_after": null, "limit": 50 }""", PaginationType.Cursor, "$.starting_after", "$.limit")]
+    public void Paging_the_body_already_has_is_found_there(string body, PaginationType type, string param, string sizeParam)
+    {
+        var probed = Probe($"curl https://api.example.com/v1/orders/list -d '{body}'", $$"""{ "items": [{ "id": 1 }], "cursor": {{(type == PaginationType.Cursor ? "\"abc\"" : "null")}} }""");
+
+        Assert.Equal((type, param, 50, sizeParam), (probed.Recipe.Pagination!.Type, probed.Recipe.Pagination.Param!, probed.Recipe.Pagination.Size!.Value, probed.Recipe.Pagination.SizeParam!));
+        Written(probed);
+    }
+
+    [Theory]
+    [InlineData("query($first: Int, $after: String) { orders(first: $first, after: $after) { x } }", """{ "first": 50, "after": null }""", "$.variables.first", false)]
+    [InlineData("query($first: Int) { orders(first: $first) { x } }", """{ "first": 50 }""", "$.variables.first", true)]
+    [InlineData("{ orders(first: 50) { x } }", null, null, true)]
+    public void A_GraphQL_query_is_paged_through_its_variables(string query, string? variables, string? sizeParam, bool told)
+    {
+        var probed = Probe($$"""curl https://api.example.com/graphql -d '{ "query": "{{query}}"{{(variables is null ? "" : $", \"variables\": {variables}")}} }'""",
+            """{ "data": { "orders": { "nodes": [{ "id": "a" }], "pageInfo": { "endCursor": "abc", "hasNextPage": true } } } }""");
+
+        Assert.Equal("$.data.orders.nodes", probed.Recipe.Records);
+        Assert.Equal(new HttpRecipePagination
+        {
+            Type = PaginationType.Cursor, Param = "$.variables.after", From = "$.data.orders.pageInfo.endCursor", HasMore = "$.data.orders.pageInfo.hasNextPage",
+            Size = sizeParam is null ? null : 50, SizeParam = sizeParam
+        }, probed.Recipe.Pagination);
+        Assert.Equal(told, probed.Notes.Any(note => note.Contains("declare $after", StringComparison.Ordinal)));
+        Written(probed);
+    }
+
+    [Theory]
+    [InlineData("curl 'https://api.example.com/v1/orders?limit=2'")]
+    [InlineData("""curl https://api.example.com/v1/orders -d '{ "limit": 2 }'""")]
+    public void A_page_size_without_a_way_to_the_next_page_stays_in_the_request_and_is_named(string curl)
+    {
+        var probed = Probe(curl, """{ "items": [{ "id": 1 }, { "id": 2 }] }""");
+
+        Assert.Null(probed.Recipe.Pagination);
+        Assert.Contains("limit", JsonSerializer.Serialize(probed.Recipe.Request));
+        Assert.Contains(probed.Notes, note => note.StartsWith("The page is full (2 records)", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void A_name_deep_in_a_filter_does_not_win_over_the_one_at_the_top()
+    {
+        var probed = Probe("""curl https://api.example.com/v1/shoes -d '{ "filter": { "size": 42 }, "size": 50, "page": 1 }'""", """{ "items": [{ "id": 1 }] }""");
+
+        Assert.Equal(("$.page", "$.size", 50), (probed.Recipe.Pagination!.Param, probed.Recipe.Pagination.SizeParam, probed.Recipe.Pagination.Size));
+        Assert.Equal("""{"filter":{"size":42}}""", probed.Recipe.Request.Body!.Value.GetRawText());
+    }
+
+    [Fact]
+    public void A_time_the_body_has_as_a_number_is_left_and_named()
+    {
+        var probed = Probe("""curl https://api.example.com/v1/orders -d '{ "from": 1790812800 }'""", """{ "items": [{ "id": 1 }] }""");
+
+        Assert.Equal("""{"from":1790812800}""", probed.Recipe.Request.Body!.Value.GetRawText());
+        Assert.Contains(probed.Notes, note => note.StartsWith("$.from in the body looks like a time written as a number", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void A_date_named_like_a_cursor_stays_the_window()
+    {
+        var probed = Probe("curl 'https://api.example.com/v1/orders?after=2026-10-01T00:00:00Z'", """{ "items": [{ "id": 1 }], "next_cursor": "abc" }""");
+
+        Assert.Equal("{{window.start}}", probed.Recipe.Request.Query["after"]);
+        Assert.Equal("cursor", probed.Recipe.Pagination!.Param);
+    }
+
+    /// <summary>The draft as the file holds it is a recipe SyncLane takes.</summary>
+    private static void Written(Inferred probed)
+    {
+        var parsed = HttpRecipe.Parse(RecipeText.Write(probed.Recipe, probed.Comments, probed.Notes));
+        Assert.True(parsed.Succeeded, string.Join(" ", parsed.Errors));
+    }
+
     private static Inferred Probe(string curl, string answer, params (string Name, string Value)[] headers)
     {
         using var document = JsonDocument.Parse(answer);

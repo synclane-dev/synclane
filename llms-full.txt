@@ -171,7 +171,7 @@ How the rows translate:
 | Q5 | What rate limit does the API publish, per account? | It becomes the rate budget. | A generous ceiling with `start: 0.25`; the budget learns below it. |
 | Q6 | How much history is needed, and how many records does the largest owner have per month? | Sets `horizon` and `slice`. One slice is one job, the largest unit of work that cannot be split, and at least one request; a recurring window that grows longer than a slice, after an outage or on a new owner's first day, is read in slices too. | Horizon 30 days and slice 7 days for the trial; raise later, only the gap is fetched. |
 | Q7 | How fresh must the data be? Can records appear late, with an older date (the API's documentation may say "changes can take up to a minute to show up")? Does the API page by number or offset? | Sets `every` and `overlap`, and a recipe's `window.lateBy`. | `every` 15 minutes, `overlap` 10 minutes; `overlap` at least the delay the documentation states, and at least `every` when the API pages by number or offset. |
-| Q8 | Is the API a plain JSON list, page by page, or does it need business logic (several calls per page, reports, GraphQL, an SDK the project already uses)? | Recipe or handler ([decision D1](#d1-handler-or-recipe)). | Handler, if in doubt. |
+| Q8 | Is the API a plain JSON list, page by page, or does it need business logic (several calls per page, reports, lists inside records that are paged too, an SDK the project already uses)? | Recipe or handler ([decision D1](#d1-handler-or-recipe)). | Handler, if in doubt. |
 | Q9 | Where do the records go: tables the project already has, or new ones? | The handler or the sink writes them. Writes must be upserts. | The project's own tables, through its own data layer. |
 | Q10 | Where are the API credentials stored today, and who refreshes them? | The handler's client or an `ICredentialStore` reads them from there. | Where they are today; SyncLane stores none. |
 | Q11 | Which PostgreSQL database, and is there a connection pooler (PgBouncer) in front of it? | A pooler in transaction mode needs `ListenConnectionString`. | The application's own database, no pooler. |
@@ -188,8 +188,8 @@ How the rows translate:
 
 | Use a **recipe** when | Use a **handler** when |
 | --- | --- |
-| The API returns JSON records page by page, and you only fetch them and store them. | A page needs business logic: several calls, a report to request and wait for, a GraphQL query, an SDK or client the project already has. |
-| Paging is by page number, offset, cursor, next URL, `Link` header, or by asking again from when the last record changed. | Records must be transformed or validated with the project's rules before they are stored. |
+| The API returns JSON records page by page, and you only fetch them and store them. | A page needs business logic: several calls, a report to request and wait for, a GraphQL query with a paged list inside each record, an SDK or client the project already has. |
+| Paging is by page number, offset, cursor, next URL, `Link` header, or by asking again from when the last record changed; in the query or in a JSON body. | Records must be transformed or validated with the project's rules before they are stored. |
 | Authentication is bearer, basic, an API key, OAuth 2.0 or a request signer. | The data goes to several tables in one transaction. |
 
 Decide per row of [the inventory](#1-what-the-project-does-today) and write the decision into it. A row with any rule, mapping or side effect is a handler: the rule stays in the project's code and the handler calls it. A recipe is a JSON file; [Recipes](recipes.md) describes every part, and `synclane init` writes one from a curl that works ([with an AI assistant](ai.md)). A handler is a class with one method. One queue can mix both: each job type chooses.
@@ -818,10 +818,12 @@ flowchart LR
   - a `Link` header;
   - a next URL, or by number when that URL or the `Link` header holds a page number;
   - a cursor, or `has_more` with the last record's id;
-  - the page or offset already in the query;
-- which query values are the time window, and in which format;
+  - the page or offset already in the request;
+- which values are the time window, and in which format;
 - the rate headers the API sends;
 - whether every record has a unique `id`, and which field carries its version.
+
+It looks for these in the query and in the curl's JSON body alike.
 
 Each field it inferred has a comment above it saying why. Notes at the top say what is left for you, such as declaring the rate budget.
 
@@ -1282,7 +1284,65 @@ The next cursor is worked out before the sink runs, so a page whose next step ca
 
 With `nextUrl` and `linkHeader`, pages after the first are called exactly as the API wrote the URL; the recipe's `query` is not added again. Headers and body are sent with every page.
 
-Not supported yet: a page number, offset or cursor that the API expects in the body or in a header rather than in the query, as GraphQL APIs often do. Such APIs need a hand-written handler for now.
+Not supported yet: a page number, offset or cursor that the API expects in a header. Such APIs need a hand-written handler for now.
+
+### Paging in the body
+
+A search that is a `POST` often takes its cursor in the JSON body. Write `param` as the place in the body, from `$.` on, in the same way as `from` names a place in the answer:
+
+```jsonc
+{
+  "name": "example-shop/customers",
+  "request": {
+    "method": "POST",
+    "url": "https://api.example-shop.com/v2/customers/search",
+    "body": {
+      "query": {
+        "filter": { "updated_at": { "start_at": "{{window.start}}", "end_at": "{{window.end}}" } }
+      }
+    }
+  },
+  "records": "$.customers",
+  "window": { "lateBy": 60 },
+  "pagination": { "type": "cursor", "param": "$.cursor", "from": "$.cursor", "size": 100, "sizeParam": "$.limit" }
+}
+```
+
+The first request has no cursor in it, and each one after it has the cursor of the page before.
+
+- **Every type with a parameter can do it**: `page`, `offset` and `cursor`, and `sizeParam` with any type that has one. `param` and `sizeParam` are apart from each other: one can be in the body and the other in the query.
+- **Types are kept.** A page number, an offset and a size are JSON numbers. A cursor goes back as it came: a string as a string, a number as a number.
+- **Objects on the way are made** when the body does not have them, so `$.page.after` works with a body of `{}`.
+- **Set it in one place.** A body that already has a value there is an error (`SL5017`), except for `null`, which is replaced. A `param` in the body also needs `"method": "POST"` and a `body`, if only `{}`.
+
+**A GraphQL query** that lists one thing works the same way, through its variables:
+
+```jsonc
+{
+  "name": "example-shop/orders",
+  "request": {
+    "method": "POST",
+    "url": "https://api.example-shop.com/graphql",
+    "body": {
+      "query": "query($first: Int, $after: String, $since: Time) { orders(first: $first, after: $after, updatedAfter: $since) { nodes { id updatedAt total } pageInfo { endCursor hasNextPage } } }",
+      "variables": { "since": "{{window.start}}" }
+    }
+  },
+  "records": "$.data.orders.nodes",
+  "pagination": {
+    "type": "cursor",
+    "param": "$.variables.after",
+    "from": "$.data.orders.pageInfo.endCursor",
+    "hasMore": "$.data.orders.pageInfo.hasNextPage",
+    "size": 100,
+    "sizeParam": "$.variables.first"
+  }
+}
+```
+
+Two things differ from other APIs:
+- **Only the outer list is paged.** A list inside a record, such as an order's lines, comes with as many items as the query asks for. When it can have more, use a handler.
+- **Many GraphQL APIs answer an error with `200`**, also when you send too much. SyncLane then finds no records, and the attempt fails with `SL5103` and is tried again after the queue's delay. It does not know that it was asked to slow down, so set the [rate budget](#rate-budgets) below what the API allows.
 
 ## Authentication
 
@@ -1559,7 +1619,7 @@ How far it goes:
 | `request.hosts` | no | For a host made from the owner's values: every host it may be. See [A host per owner](#a-host-per-owner). |
 | `request.query` | no | Parameters added to the URL. Values are strings and may contain placeholders. |
 | `request.headers` | no | Request headers. Values may contain placeholders. `Host`, `Content-Length`, `Transfer-Encoding` and `Connection` cannot be set; `Authorization` and `Proxy-Authorization` are refused, because credentials never go in a recipe. |
-| `request.body` | no | A JSON body, for `POST` only. Placeholders are filled in string values. |
+| `request.body` | no | A JSON body, for `POST` only. Placeholders are filled in string values. [Paging](#paging-in-the-body) can put its values in it. |
 | `request.allowHttp` | no | Allow a plain `http` URL, and a plain `http` token URL. For local test servers only. |
 | `records` | no | Where the array of records is in the answer: `$` (default) for the root, or `$.data.items`. Property names only. |
 | `window.format` | no | How `{{window.start}}` and `{{window.end}}` are written. Default `iso8601`. |
@@ -1771,7 +1831,7 @@ Source: https://raw.githubusercontent.com/synclane-dev/synclane/main/schemas/rec
           ]
         },
         "param": {
-          "description": "The query parameter that carries the page number, the offset or the cursor.",
+          "description": "What carries the page number, the offset or the cursor: the name of a query parameter, such as \u0060page\u0060, or a place in \u0060request.body\u0060, such as \u0060$.cursor\u0060 or \u0060$.variables.after\u0060.",
           "type": "string"
         },
         "start": {
@@ -1783,7 +1843,7 @@ Source: https://raw.githubusercontent.com/synclane-dev/synclane/main/schemas/rec
           "type": "integer"
         },
         "sizeParam": {
-          "description": "A query parameter to send Size in, such as \u0060limit\u0060 or \u0060per_page\u0060.",
+          "description": "What to send Size in: the name of a query parameter, such as \u0060limit\u0060, or a place in \u0060request.body\u0060, such as \u0060$.limit\u0060.",
           "type": "string"
         },
         "from": {
@@ -2397,7 +2457,7 @@ Recipes are checked when they are loaded, and every problem is reported at once.
 | `SL5014` | Configuration | A job type runs with `HttpRecipeHandler` and has no recipe. Found at start-up, or by the handler if it runs outside a host. | Register a recipe for the type in `AddSyncLaneHttp`. |
 | `SL5015` | Configuration | A recipe is registered for a job type that no queue declares with `HttpRecipeHandler`, usually a typo. | Correct the type name on one side. |
 | `SL5016` | Configuration | Two recipes are registered for one job type. | Keep one. |
-| `SL5017` | Validation | The pagination cannot work as written: a required field is missing, a field does not apply to the type, a size or start is out of range, a path is not supported, or the paging parameter is also set in `request.query`. The message names the field. | Change the field as the message says; see the pagination types in [recipes.md](recipes.md#pagination). |
+| `SL5017` | Validation | The pagination cannot work as written: a required field is missing, a field does not apply to the type, a size or start is out of range, a path is not supported, or the paging parameter is also set in `request.query` or `request.body`, or is a place the body cannot hold. The message names the field. | Change the field as the message says; see the pagination types in [recipes.md](recipes.md#pagination). |
 | `SL5018` | Validation | The authentication cannot work as written: a required field is missing, a field does not apply to the type, the token URL is not an absolute https URL or has a placeholder, or the API key's name clashes with a header, query or paging parameter. The message names the field. | Change the field as the message says; see [Authentication](recipes.md#authentication). |
 | `SL5019` | Validation | `request.headers` sets `Authorization` or `Proxy-Authorization`. A recipe is meant to be shared and committed, so it never holds a credential. | Remove the header and use `auth`; the credential store gives the value for each owner. |
 | `SL5020` | Configuration | A recipe uses `auth` and no credential store is registered. | Add `http.Credentials<TStore>()` with a class that implements `ICredentialStore`. |
@@ -2688,7 +2748,7 @@ builder.Services.AddSyncLaneHttp(http =>
 
 ### With a handler
 
-For anything a recipe does not cover (multi-step reports, GraphQL, your own client), a handler does one page and says where the next one starts:
+For anything a recipe does not cover (multi-step reports, lists inside lists, your own client), a handler does one page and says where the next one starts:
 
 ```csharp
 lane.AddQueue("shops", queue =>

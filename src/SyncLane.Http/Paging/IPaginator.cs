@@ -27,13 +27,16 @@ internal interface IPaginator
     string? NextAfterRefusal(string? cursor) => null;
 }
 
-/// <summary>What a request needs from the pagination: query parameters to add, or a whole URL to call instead.</summary>
+/// <summary>What a request needs from the pagination: query parameters to add, a value to put in the body, or a whole URL to call instead.</summary>
 internal readonly record struct PageRequest(IReadOnlyList<KeyValuePair<string, string>> Query, Uri? Url)
 {
     public static readonly PageRequest None = new([], null);
 
     /// <summary>The page may lie past the last one, so an API that refuses it has answered, and the job goes on.</summary>
     public bool MayBePastEnd { get; init; }
+
+    /// <summary>What to put in the recipe's body, or <c>null</c> to send the body as it is.</summary>
+    public BodyValue? Body { get; init; }
 
     /// <summary>What to write for <c>{{window.start}}</c> instead of the start of the job's window.</summary>
     public DateTimeOffset? WindowStart { get; init; }
