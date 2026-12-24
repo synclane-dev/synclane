@@ -10,6 +10,7 @@ public class RecordPathTests
     [InlineData("$", "[1, 2]", 2)]
     [InlineData("$.data.items", """{ "data": { "items": [1, 2, 3, 4] } }""", 4)]
     [InlineData("$.page-1", """{ "page-1": [] }""", 0)]
+    [InlineData("$.data.items", "{}", 0)]   // some APIs leave an empty list out of the answer
     public void The_path_leads_to_the_array_of_records(string? path, string json, int count)
     {
         var records = RecordPath.Parse(path)!.Find(JsonDocument.Parse(json).RootElement, "test").GetValueOrThrow();
@@ -25,7 +26,12 @@ public class RecordPathTests
         var missing = path.Find(JsonDocument.Parse("""{ "data": {} }""").RootElement, "test");
         var notArray = path.Find(JsonDocument.Parse("""{ "data": { "items": { "a": 1 } } }""").RootElement, "test");
 
+        var error = path.Find(JsonDocument.Parse("""{ "errors": [{ "message": "try later" }] }""").RootElement, "test");
+        var root = RecordPath.Parse("$")!.Find(JsonDocument.Parse("{}").RootElement, "test");
+
         Assert.Equal(HttpErrorCodes.RecordsNotFound, missing.Error!.Code);
+        Assert.Equal(HttpErrorCodes.RecordsNotFound, error.Error!.Code);
+        Assert.Equal(HttpErrorCodes.RecordsNotArray, root.Error!.Code);
         Assert.Equal(HttpErrorCodes.RecordsNotArray, notArray.Error!.Code);
         Assert.Contains("JSON object", notArray.Error.Message);
     }

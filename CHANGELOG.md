@@ -16,6 +16,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- An answer that is only `{}` has no records, as `[]` has none. Some APIs leave an empty list out, and every window in which nothing had changed failed with `SL5103`.
 - `synclane init` took a date in a parameter named like a cursor, such as `after=2026-10-01T00:00:00Z`, for the window and for the cursor at once, and the window was lost from the recipe.
 - `synclane init` left the page size out of a recipe when it found no way to the next page, and did not say that the page was full.
 
