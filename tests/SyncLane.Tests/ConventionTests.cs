@@ -35,7 +35,7 @@ public partial class ConventionTests
     [InlineData("errors.md", null, null)]
     public void The_examples_of_a_page_are_compiled_with_the_solution(string page, string? from, string? until)
     {
-        var guide = File.ReadAllText(Path.Combine(Root, "docs", page));
+        var guide = File.ReadAllText(Path.Combine(Root, "docs", page)).ReplaceLineEndings("\n");   // Windows checks out \r\n
         if (until is not null)
             guide = guide[..IndexOf(until)];
         if (from is not null)
