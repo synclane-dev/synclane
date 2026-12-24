@@ -8,6 +8,11 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 - Complete examples where the documentation only explained: [loading as fast as a limit allows](docs/recipes.md#using-all-of-the-limit), [the calls to make before a change](docs/planning.md#before-you-change-something) and [handling an error in code](docs/errors.md#handling-an-error-in-code). They are compiled with the solution.
 
+### Changed
+
+- Dependencies: `Npgsql` 10.0.4 and `Microsoft.Extensions.*` 10.0.16. An application that uses SyncLane needs at least these versions. One that takes `Npgsql` 11 and `Microsoft.Extensions.*` 11 itself works too: the whole test suite passes with them.
+- The `synclane` tool carries `ModelContextProtocol.Core` 2.5.0 and `System.CommandLine` 2.0.16.
+
 ## [0.16.0] - 2026-12-24
 
 This release loads history as fast as an API's limit allows, and takes an assistant from a recipe to a working project. In a trial on a real Shopify store, ten years of product history were read in 4 seconds instead of 75, without a `429`: with `slice` at 90 days instead of 30, `burst: 40` and `parallel: 4`. The default of `parallel` is 1, so an application that sets nothing loads as before. Upgrading needs no migration and no change to your code.
