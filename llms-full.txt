@@ -2076,7 +2076,7 @@ The assistant runs where it already runs, with your own account. SyncLane calls 
   "mcpServers": {
     "synclane": {
       "command": "dnx",
-      "args": ["SyncLane.Cli@0.16.0", "--yes", "mcp"]
+      "args": ["SyncLane.Cli@0.17.0", "--yes", "mcp"]
     }
   }
 }
@@ -2085,7 +2085,7 @@ The assistant runs where it already runs, with your own account. SyncLane calls 
 In Claude Code, one command in the project's folder writes that file as `.mcp.json`:
 
 ```bash
-claude mcp add --scope project synclane -- dnx SyncLane.Cli@0.16.0 --yes mcp
+claude mcp add --scope project synclane -- dnx SyncLane.Cli@0.17.0 --yes mcp
 ```
 
 Start `claude` in that folder and approve the server when it asks; until then `claude mcp list` calls it pending. From then on it says whether the server answers.
@@ -2237,7 +2237,7 @@ If you paste a curl with the token in it into the conversation, the assistant's 
   "mcpServers": {
     "shop": {
       "command": "dnx",
-      "args": ["SyncLane.Cli@0.16.0", "--yes", "mcp", "--server", "https://app.example.com/synclane/read"],
+      "args": ["SyncLane.Cli@0.17.0", "--yes", "mcp", "--server", "https://app.example.com/synclane/read"],
       "env": { "SYNCLANE_SERVER_BEARER": "${SHOP_MONITOR_BEARER}" }
     }
   }
@@ -2277,7 +2277,7 @@ The address must be https, except on your own machine. The assistant cannot chan
 Codes are enough for SyncLane's own errors. An exception of your own handler shows only its type, and an assistant that knows customers by key has to be told who is who. Where your agreement with the provider allows it, include more in the arguments:
 
 ```json
-"args": ["SyncLane.Cli@0.16.0", "--yes", "mcp", "--server", "https://app.example.com/synclane/read", "--include", "names", "text"]
+"args": ["SyncLane.Cli@0.17.0", "--yes", "mcp", "--server", "https://app.example.com/synclane/read", "--include", "names", "text"]
 ```
 
 | Value | What it adds | What to know first |
@@ -2621,7 +2621,7 @@ It sends nothing to the real API and asks for no credential. It needs a PostgreS
 { "mcpServers": { "synclane": { "command": "synclane", "args": ["mcp"] } } }
 ```
 
-With the .NET 10 SDK it runs without installing anything, as `"command": "dnx", "args": ["SyncLane.Cli@0.16.0", "--yes", "mcp"]`. It is listed in the MCP Registry as `io.github.synclane-dev/synclane`, and the "MCP Server" tab of this page gives the settings for VS Code and Visual Studio.
+With the .NET 10 SDK it runs without installing anything, as `"command": "dnx", "args": ["SyncLane.Cli@0.17.0", "--yes", "mcp"]`. It is listed in the MCP Registry as `io.github.synclane-dev/synclane`, and the "MCP Server" tab of this page gives the settings for VS Code and Visual Studio.
 
 It runs on your machine with your own assistant: no AI service is called and no port is opened, except on the loopback address while a rehearsal runs. The tools work only in the folder the server starts in (or `--folder`), and return what the commands print: structure, never data or credentials. Write a token as `$NAME` in the curl and set the variable in the server's environment, so it never enters the conversation. Setup for several assistants: [docs/ai.md](https://github.com/synclane-dev/synclane/blob/main/docs/ai.md).
 
@@ -2695,7 +2695,7 @@ dotnet tool install --global SyncLane.Cli    # synclane init, test, rehearse and
 The packages do not connect an assistant by themselves; one command does. In your project's folder, for Claude Code:
 
 ```bash
-claude mcp add --scope project synclane -- dnx SyncLane.Cli@0.16.0 --yes mcp
+claude mcp add --scope project synclane -- dnx SyncLane.Cli@0.17.0 --yes mcp
 ```
 
 `dnx` comes with the .NET 10 SDK and fetches `SyncLane.Cli` when the assistant starts it, so nothing else needs installing. Keep the version in it: without one, `dnx` runs whichever version the machine already has. The command writes this `.mcp.json`, which you can also write by hand. Commit it, and everyone who opens the project gets the tools after approving them once:
@@ -2703,7 +2703,7 @@ claude mcp add --scope project synclane -- dnx SyncLane.Cli@0.16.0 --yes mcp
 ```json
 {
   "mcpServers": {
-    "synclane": { "command": "dnx", "args": ["SyncLane.Cli@0.16.0", "--yes", "mcp"] }
+    "synclane": { "command": "dnx", "args": ["SyncLane.Cli@0.17.0", "--yes", "mcp"] }
   }
 }
 ```
@@ -2859,7 +2859,7 @@ The same pages, as a website: [synclane-dev.github.io/synclane](https://synclane
 
 ## Project status
 
-Version 0.16. Before 1.0 a minor version may still change the API; every change is listed in [CHANGELOG.md](CHANGELOG.md). The design comes from a job system that has synced external APIs for many accounts in production; this repository is a clean, general rewrite with its own tests, run on PostgreSQL 14 to 18 and through PgBouncer, but this code has not yet run in production itself. Try it on something that is allowed to fail first.
+Version 0.17. Before 1.0 a minor version may still change the API; every change is listed in [CHANGELOG.md](CHANGELOG.md). The design comes from a job system that has synced external APIs for many accounts in production; this repository is a clean, general rewrite with its own tests, run on PostgreSQL 14 to 18 and through PgBouncer, but this code has not yet run in production itself. Try it on something that is allowed to fail first.
 
 ## Development
 
@@ -4291,7 +4291,7 @@ The demo maps its monitor, read-only, at `/synclane`, so an AI assistant can say
   "mcpServers": {
     "synclane-demo": {
       "command": "dnx",
-      "args": ["SyncLane.Cli@0.16.0", "--yes", "mcp", "--server", "http://localhost:8080/synclane"]
+      "args": ["SyncLane.Cli@0.17.0", "--yes", "mcp", "--server", "http://localhost:8080/synclane"]
     }
   }
 }

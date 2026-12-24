@@ -18,7 +18,7 @@ The assistant runs where it already runs, with your own account. SyncLane calls 
   "mcpServers": {
     "synclane": {
       "command": "dnx",
-      "args": ["SyncLane.Cli@0.16.0", "--yes", "mcp"]
+      "args": ["SyncLane.Cli@0.17.0", "--yes", "mcp"]
     }
   }
 }
@@ -27,7 +27,7 @@ The assistant runs where it already runs, with your own account. SyncLane calls 
 In Claude Code, one command in the project's folder writes that file as `.mcp.json`:
 
 ```bash
-claude mcp add --scope project synclane -- dnx SyncLane.Cli@0.16.0 --yes mcp
+claude mcp add --scope project synclane -- dnx SyncLane.Cli@0.17.0 --yes mcp
 ```
 
 Start `claude` in that folder and approve the server when it asks; until then `claude mcp list` calls it pending. From then on it says whether the server answers.
@@ -179,7 +179,7 @@ If you paste a curl with the token in it into the conversation, the assistant's 
   "mcpServers": {
     "shop": {
       "command": "dnx",
-      "args": ["SyncLane.Cli@0.16.0", "--yes", "mcp", "--server", "https://app.example.com/synclane/read"],
+      "args": ["SyncLane.Cli@0.17.0", "--yes", "mcp", "--server", "https://app.example.com/synclane/read"],
       "env": { "SYNCLANE_SERVER_BEARER": "${SHOP_MONITOR_BEARER}" }
     }
   }
@@ -219,7 +219,7 @@ The address must be https, except on your own machine. The assistant cannot chan
 Codes are enough for SyncLane's own errors. An exception of your own handler shows only its type, and an assistant that knows customers by key has to be told who is who. Where your agreement with the provider allows it, include more in the arguments:
 
 ```json
-"args": ["SyncLane.Cli@0.16.0", "--yes", "mcp", "--server", "https://app.example.com/synclane/read", "--include", "names", "text"]
+"args": ["SyncLane.Cli@0.17.0", "--yes", "mcp", "--server", "https://app.example.com/synclane/read", "--include", "names", "text"]
 ```
 
 | Value | What it adds | What to know first |

@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-25
+
+With this release a recipe can page in a JSON body, so a search sent as `POST` or a GraphQL query that lists one thing no longer needs a handler of your own. Tried on a real API's sandbox with 252 customers: `synclane init` wrote the recipe from one curl, runs in which nothing had changed fetched nothing, and after four changes the next run fetched those 4 records in one request. It also closes a gap in which an account that was disconnected and came back could miss a change. Upgrading needs no migration and no change to your code; an application that pins `Npgsql` or `Microsoft.Extensions.*` below the versions named under Changed has to raise them.
+
 ### Added
 
 - Recipes page in a JSON body: `"param": "$.cursor"` puts the page number, offset or cursor at that place in `request.body`, and `"sizeParam": "$.limit"` the size. An API whose list of changes is a `POST` search, and a GraphQL query that lists one thing, no longer need a handler. `synclane init` finds the paging and the time window in a curl's body too, and `synclane rehearse` rehearses such a recipe. See [Paging in the body](docs/recipes.md#paging-in-the-body).
