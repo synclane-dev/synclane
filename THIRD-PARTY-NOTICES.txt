@@ -26,6 +26,7 @@ licenses that follow.
 - Microsoft.Extensions.Primitives (MIT License) https://github.com/dotnet/runtime
 - ModelContextProtocol.Core (Apache License 2.0; parts under the MIT License) https://github.com/modelcontextprotocol/csharp-sdk
 - System.CommandLine (MIT License) https://github.com/dotnet/command-line-api
+- System.Diagnostics.DiagnosticSource (MIT License) https://github.com/dotnet/runtime
 
 ================================================================================
 Npgsql

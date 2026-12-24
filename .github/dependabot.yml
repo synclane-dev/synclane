@@ -10,6 +10,17 @@ updates:
       # The .NET libraries move together; one pull request for all of them.
       dotnet:
         patterns: ["Microsoft.*", "System.*"]
+    ignore:
+      # The packages are for .NET 10, and what they ask for is the least their users must take. A new major of these comes
+      # with the next .NET, by hand (D116).
+      - dependency-name: "Microsoft.Extensions.*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Microsoft.AspNetCore.*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "System.CommandLine"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Npgsql"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: "/"
