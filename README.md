@@ -54,7 +54,7 @@ dotnet tool install --global SyncLane.Cli    # synclane init, test, rehearse and
 The packages do not connect an assistant by themselves; one command does. In your project's folder, for Claude Code:
 
 ```bash
-claude mcp add --scope project synclane -- dnx SyncLane.Cli@0.15.0 --yes mcp
+claude mcp add --scope project synclane -- dnx SyncLane.Cli@0.16.0 --yes mcp
 ```
 
 `dnx` comes with the .NET 10 SDK and fetches `SyncLane.Cli` when the assistant starts it, so nothing else needs installing. Keep the version in it: without one, `dnx` runs whichever version the machine already has. The command writes this `.mcp.json`, which you can also write by hand. Commit it, and everyone who opens the project gets the tools after approving them once:
@@ -62,7 +62,7 @@ claude mcp add --scope project synclane -- dnx SyncLane.Cli@0.15.0 --yes mcp
 ```json
 {
   "mcpServers": {
-    "synclane": { "command": "dnx", "args": ["SyncLane.Cli@0.15.0", "--yes", "mcp"] }
+    "synclane": { "command": "dnx", "args": ["SyncLane.Cli@0.16.0", "--yes", "mcp"] }
   }
 }
 ```
@@ -218,7 +218,7 @@ The same pages, as a website: [synclane-dev.github.io/synclane](https://synclane
 
 ## Project status
 
-Version 0.15. Before 1.0 a minor version may still change the API; every change is listed in [CHANGELOG.md](CHANGELOG.md). The design comes from a job system that has synced external APIs for many accounts in production; this repository is a clean, general rewrite with its own tests, run on PostgreSQL 14 to 18 and through PgBouncer, but this code has not yet run in production itself. Try it on something that is allowed to fail first.
+Version 0.16. Before 1.0 a minor version may still change the API; every change is listed in [CHANGELOG.md](CHANGELOG.md). The design comes from a job system that has synced external APIs for many accounts in production; this repository is a clean, general rewrite with its own tests, run on PostgreSQL 14 to 18 and through PgBouncer, but this code has not yet run in production itself. Try it on something that is allowed to fail first.
 
 ## Development
 

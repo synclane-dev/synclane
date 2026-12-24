@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-24
+
+This release loads history as fast as an API's limit allows, and takes an assistant from a recipe to a working project. In a trial on a real Shopify store, ten years of product history were read in 4 seconds instead of 75, without a `429`: with `slice` at 90 days instead of 30, `burst: 40` and `parallel: 4`. The default of `parallel` is 1, so an application that sets nothing loads as before. Upgrading needs no migration and no change to your code.
+
 ### Added
 
 - `synclane mcp` has `synclane_integration_guide`: how to add a recipe to a .NET application, for the assistant that has just written one. Until now its tools ended with the recipe, and the code that registers it came from the assistant's memory. The first call returns the assistant's rules, the usual case in full and the names of the other parts; a call with `parts` returns those. It writes nothing and reads nothing of the project: the assistant writes the code, by the project's own rules. See [The tools](docs/ai.md#the-tools).
