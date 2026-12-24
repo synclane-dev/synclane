@@ -152,7 +152,7 @@ How the rows translate:
 | Q5 | What rate limit does the API publish, per account? | It becomes the rate budget. | A generous ceiling with `start: 0.25`; the budget learns below it. |
 | Q6 | How much history is needed, and how many records does the largest owner have per month? | Sets `horizon` and `slice`. One slice is one job, the largest unit of work that cannot be split, and at least one request; a recurring window that grows longer than a slice, after an outage or on a new owner's first day, is read in slices too. | Horizon 30 days and slice 7 days for the trial; raise later, only the gap is fetched. |
 | Q7 | How fresh must the data be? Can records appear late, with an older date (the API's documentation may say "changes can take up to a minute to show up")? Does the API page by number or offset? | Sets `every` and `overlap`, and a recipe's `window.lateBy`. | `every` 15 minutes, `overlap` 10 minutes; `overlap` at least the delay the documentation states, and at least `every` when the API pages by number or offset. |
-| Q8 | Is the API a plain JSON list, page by page, or does it need business logic (several calls per page, reports, GraphQL, an SDK the project already uses)? | Recipe or handler ([decision D1](#d1-handler-or-recipe)). | Handler, if in doubt. |
+| Q8 | Is the API a plain JSON list, page by page, or does it need business logic (several calls per page, reports, lists inside records that are paged too, an SDK the project already uses)? | Recipe or handler ([decision D1](#d1-handler-or-recipe)). | Handler, if in doubt. |
 | Q9 | Where do the records go: tables the project already has, or new ones? | The handler or the sink writes them. Writes must be upserts. | The project's own tables, through its own data layer. |
 | Q10 | Where are the API credentials stored today, and who refreshes them? | The handler's client or an `ICredentialStore` reads them from there. | Where they are today; SyncLane stores none. |
 | Q11 | Which PostgreSQL database, and is there a connection pooler (PgBouncer) in front of it? | A pooler in transaction mode needs `ListenConnectionString`. | The application's own database, no pooler. |
@@ -169,8 +169,8 @@ How the rows translate:
 
 | Use a **recipe** when | Use a **handler** when |
 | --- | --- |
-| The API returns JSON records page by page, and you only fetch them and store them. | A page needs business logic: several calls, a report to request and wait for, a GraphQL query, an SDK or client the project already has. |
-| Paging is by page number, offset, cursor, next URL, `Link` header, or by asking again from when the last record changed. | Records must be transformed or validated with the project's rules before they are stored. |
+| The API returns JSON records page by page, and you only fetch them and store them. | A page needs business logic: several calls, a report to request and wait for, a GraphQL query with a paged list inside each record, an SDK or client the project already has. |
+| Paging is by page number, offset, cursor, next URL, `Link` header, or by asking again from when the last record changed; in the query or in a JSON body. | Records must be transformed or validated with the project's rules before they are stored. |
 | Authentication is bearer, basic, an API key, OAuth 2.0 or a request signer. | The data goes to several tables in one transaction. |
 
 Decide per row of [the inventory](#1-what-the-project-does-today) and write the decision into it. A row with any rule, mapping or side effect is a handler: the rule stays in the project's code and the handler calls it. A recipe is a JSON file; [Recipes](recipes.md) describes every part, and `synclane init` writes one from a curl that works ([with an AI assistant](ai.md)). A handler is a class with one method. One queue can mix both: each job type chooses.

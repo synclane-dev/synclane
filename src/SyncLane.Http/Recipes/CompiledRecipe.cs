@@ -56,6 +56,7 @@ internal sealed partial class CompiledRecipe
         Query = query;
         Headers = headers;
         BodyStrings = bodyStrings;
+        Body = PaginationCompiler.WithSize(recipe.Request.Body, recipe.Pagination);
         Records = records;
         UsesWindow = usesWindow;
         EndsWindow = endsWindow;
@@ -78,6 +79,9 @@ internal sealed partial class CompiledRecipe
     public IReadOnlyList<(string Name, Template Value)> Query { get; }
 
     public IReadOnlyList<(string Name, Template Value)> Headers { get; }
+
+    /// <summary>The body to send, with the page size in it when the recipe puts it there; <c>null</c> for none.</summary>
+    public JsonElement? Body { get; }
 
     /// <summary>Every string value of the body that contains a placeholder, by its original text.</summary>
     public IReadOnlyDictionary<string, Template> BodyStrings { get; }
@@ -204,7 +208,7 @@ internal sealed partial class CompiledRecipe
         // Paging is checked only against a valid URL, because a next-page URL is compared with the recipe's host.
         var paginator = origin is null
             ? null
-            : PaginationCompiler.Compile(name, recipe.Pagination, origin, request.Query, auth?.SecretParam,
+            : PaginationCompiler.Compile(name, recipe.Pagination, origin, request.Query, request.Body, auth?.SecretParam,
                 placeholders.Any(found => found.Placeholder == Placeholders.WindowStart), recipe.Window?.Format ?? WindowFormat.Iso8601, errors);
 
         if (errors.Count > 0)

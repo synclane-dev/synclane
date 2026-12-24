@@ -18,7 +18,8 @@ internal static class PagePlaces
     {
         null => false,
         { Type: PaginationType.Page or PaginationType.Offset } => true,
-        { Type: PaginationType.Cursor, Param: { } param } => cursor is not null && IsPlace(param, cursor),
+        { Type: PaginationType.Cursor, Param: { } param } => cursor is not null
+            && (PagingParam.IsInBody(param) ? IsPlace(param[(param.LastIndexOf('.') + 1)..], cursor.Trim('"')) : IsPlace(param, cursor)),
         { Type: PaginationType.NextUrl or PaginationType.LinkHeader } => Uri.TryCreate(cursor, UriKind.Absolute, out var url)
             && url.Query.TrimStart('?').Split('&').Select(pair => pair.Split('=', 2))
                 .Any(pair => pair.Length == 2 && IsPlace(Uri.UnescapeDataString(pair[0]), pair[1])),

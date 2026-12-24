@@ -113,7 +113,7 @@
           ]
         },
         "param": {
-          "description": "The query parameter that carries the page number, the offset or the cursor.",
+          "description": "What carries the page number, the offset or the cursor: the name of a query parameter, such as \u0060page\u0060, or a place in \u0060request.body\u0060, such as \u0060$.cursor\u0060 or \u0060$.variables.after\u0060.",
           "type": "string"
         },
         "start": {
@@ -125,7 +125,7 @@
           "type": "integer"
         },
         "sizeParam": {
-          "description": "A query parameter to send Size in, such as \u0060limit\u0060 or \u0060per_page\u0060.",
+          "description": "What to send Size in: the name of a query parameter, such as \u0060limit\u0060, or a place in \u0060request.body\u0060, such as \u0060$.limit\u0060.",
           "type": "string"
         },
         "from": {

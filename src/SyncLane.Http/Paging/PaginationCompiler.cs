@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace SyncLane.Http;
@@ -10,6 +12,7 @@ internal static partial class PaginationCompiler
         HttpRecipePagination? pagination,
         Origin origin,
         IReadOnlyDictionary<string, string> query,
+        JsonElement? body,
         string? secretParam,
         bool sendsWindowStart,
         WindowFormat format,
@@ -71,6 +74,23 @@ internal static partial class PaginationCompiler
             if (name is not null && query.ContainsKey(name) && !(field == "param" && pagination.Type == PaginationType.ChangeTime))
                 Fail(field, $"'{name}' is also set in request.query; set it in one place");
         }
+
+        RecordPath? Place(string field, string? name)
+        {
+            if (!PagingParam.IsInBody(name))
+                return null;
+
+            var place = Path(field, name);
+            if (place is not null && Misplaced(place, body) is { } rule)
+                Fail(field, $"'{name}' {rule}");
+
+            return place;
+        }
+
+        var place = pagination.Type == PaginationType.ChangeTime ? null : Place("param", pagination.Param);
+        var sizePlace = Place("sizeParam", pagination.SizeParam);
+        if (place is not null && sizePlace is not null && place.Names.Zip(sizePlace.Names).All(pair => pair.First == pair.Second))
+            Fail("sizeParam", "is the same place in request.body as param, or one of them lies inside the other");
 
         if (pagination.FromLastRecord is not null && !PropertyName().IsMatch(pagination.FromLastRecord))
             Fail("fromLastRecord", "must be a property name: letters, digits, underscores and hyphens");
@@ -135,14 +155,41 @@ internal static partial class PaginationCompiler
         if (errors.Count > before)
             return null;
 
+        // A size in the body is the same on every page, so the compiled recipe's body already holds it.
+        var sizeParam = sizePlace is null ? pagination.SizeParam : null;
+        var param = new PagingParam(pagination.Param ?? "", place);
         return pagination.Type switch
         {
-            PaginationType.Page => new NumberedPagination(recipe, false, pagination.Param!, pagination.Start ?? 1, pagination.Size, pagination.SizeParam),
-            PaginationType.Offset => new NumberedPagination(recipe, true, pagination.Param!, pagination.Start ?? 0, pagination.Size, pagination.SizeParam),
-            PaginationType.Cursor => new CursorPagination(recipe, pagination.Param!, from, pagination.FromLastRecord, hasMore, pagination.Size, pagination.SizeParam),
-            PaginationType.ChangeTime => new ChangeTimePagination(recipe, pagination.FromLastRecord!, hasMore, pagination.Size, pagination.SizeParam, format),
+            PaginationType.Page => new NumberedPagination(recipe, false, param, pagination.Start ?? 1, pagination.Size, sizeParam),
+            PaginationType.Offset => new NumberedPagination(recipe, true, param, pagination.Start ?? 0, pagination.Size, sizeParam),
+            PaginationType.Cursor => new CursorPagination(recipe, param, from, pagination.FromLastRecord, hasMore, pagination.Size, sizeParam),
+            PaginationType.ChangeTime => new ChangeTimePagination(recipe, pagination.FromLastRecord!, hasMore, pagination.Size, sizeParam, format),
             _ => new UrlPagination(recipe, origin, from, secretParam)
         };
+    }
+
+    /// <summary>The body with the page size in it, when that is where the recipe sends it.</summary>
+    public static JsonElement? WithSize(JsonElement? body, HttpRecipePagination? pagination) =>
+        body is { } sent && PagingParam.IsInBody(pagination?.SizeParam)
+            ? new BodyValue(RecordPath.Parse(pagination!.SizeParam)!, pagination.Size!.Value.ToString(CultureInfo.InvariantCulture)).In(sent)
+            : body;
+
+    /// <summary>Why a value cannot go at <paramref name="place"/> in the body, or <c>null</c> when it can.</summary>
+    private static string? Misplaced(RecordPath place, JsonElement? body)
+    {
+        if (body is not { } current)
+            return "is a place in request.body, which the recipe does not have; use POST with the body the API expects";
+
+        foreach (var name in place.Names)
+        {
+            if (current.ValueKind != JsonValueKind.Object)
+                return "goes through a value of request.body that is not an object";
+
+            if (!current.TryGetProperty(name, out current) || current.ValueKind == JsonValueKind.Null)
+                return null;
+        }
+
+        return "is also set in request.body; set it in one place";
     }
 
     private static string Name(PaginationType type) => type switch

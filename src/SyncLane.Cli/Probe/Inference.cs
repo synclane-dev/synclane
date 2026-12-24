@@ -6,15 +6,15 @@ using SyncLane.Http;
 namespace SyncLane.Cli.Probe;
 
 /// <summary>
-/// What one real answer says about a recipe: where its records are, how it pages, which query values are its time
-/// window, which headers say how many requests are left, and what could key its records. Every guess comes with the
+/// What one real answer says about a recipe: where its records are, how it pages, which of the request's values are its
+/// time window, which headers say how many requests are left, and what could key its records. Every guess comes with the
 /// reason, written next to the field it fills.
 /// </summary>
 internal static partial class Inference
 {
     private static readonly string[] RecordNames = ["data", "items", "results", "records", "content", "entries", "features", "feed", "list", "values", "rows"];
-    private static readonly string[] CursorFields = ["next_cursor", "nextcursor", "cursor", "next_page_token", "nextpagetoken", "next_token", "nexttoken", "continuation", "continuationtoken", "scroll_id", "after"];
-    private static readonly string[] HasMoreFields = ["has_more", "hasmore", "has_next", "hasnext", "more"];
+    private static readonly string[] CursorFields = ["next_cursor", "nextcursor", "cursor", "next_page_token", "nextpagetoken", "next_token", "nexttoken", "continuation", "continuationtoken", "scroll_id", "after", "endcursor", "end_cursor"];
+    private static readonly string[] HasMoreFields = ["has_more", "hasmore", "has_next", "hasnext", "more", "hasnextpage", "has_next_page"];
     private static readonly string[] PageParams = ["page", "page_number", "pagenumber", "pageno"];
     private static readonly string[] OffsetParams = ["offset", "skip", "start"];
     private static readonly string[] SizeParams = ["per_page", "page_size", "pagesize", "limit", "size", "count", "max_results", "maxresults"];
@@ -29,21 +29,20 @@ internal static partial class Inference
         var notes = new List<string>();
 
         var (records, recordArray) = Records(answer, comments, notes);
-        var query = new Dictionary<string, string>(draft.Request.Query, StringComparer.Ordinal);
-        var window = Window(query, comments, notes);
-        var pagination = Pagination(answer, recordArray, headers, query, comments);
+        var sent = new RequestValues(draft.Request);
+        var window = Window(sent, comments, notes);
+        var pagination = Pagination(answer, recordArray, headers, sent, comments, notes);
         var rate = Rate(draft, headers, comments, notes);
         Keys(recordArray, notes);
 
-        if (pagination is null && recordArray is { } array && SizeParams.Select(name => Value(query, name)).OfType<string>().FirstOrDefault() is { } size
-            && int.TryParse(size, CultureInfo.InvariantCulture, out var asked) && array.GetArrayLength() >= asked)
+        if (pagination is null && recordArray is { } array && int.TryParse(Size(sent)?.Text, CultureInfo.InvariantCulture, out var asked) && array.GetArrayLength() >= asked)
         {
             notes.Add($"The page is full ({asked} records) but no way to the next page was found in the answer: add a pagination section, or the job reads one page only.");
         }
 
         var recipe = draft with
         {
-            Request = draft.Request with { Query = query },
+            Request = sent.Request(),
             Records = records,
             Window = window,
             Pagination = pagination,
@@ -95,37 +94,43 @@ internal static partial class Inference
         }
     }
 
-    private static HttpRecipeWindow? Window(Dictionary<string, string> query, Dictionary<string, string> comments, List<string> notes)
+    private static HttpRecipeWindow? Window(RequestValues sent, Dictionary<string, string> comments, List<string> notes)
     {
-        var dated = query.Select(pair => (pair.Key, pair.Value, Format: DateFormat(pair.Value))).Where(found => found.Format is not null).ToList();
+        var dated = sent.All.Select(value => (Value: value, Format: DateFormat(value.Text))).Where(found => found.Format is not null).ToList();
+        foreach (var (value, _) in dated.Where(found => found.Value.IsNumber))
+            notes.Add($"{value.Param} in the body looks like a time written as a number, and was left as it is: a recipe writes times in the body as text. If the API takes text there, put {{{{window.start}}}} or {{{{window.end}}}} in it.");
+
+        dated.RemoveAll(found => found.Value.IsNumber);
         if (dated.Count == 0)
             return null;
 
-        var ends = dated.Where(found => Hinted(found.Key, EndHints) && !Hinted(found.Key, ["start", "from", "since", "after", "begin", "min"])).Select(found => found.Key).ToHashSet();
+        var ends = dated.Select(found => found.Value)
+            .Where(value => Hinted(value.Name, EndHints) && !Hinted(value.Name, ["start", "from", "since", "after", "begin", "min"])).ToHashSet();
         if (ends.Count == 0 && dated.Count >= 2)
-            ends.Add(dated.OrderByDescending(found => found.Value, StringComparer.Ordinal).First().Key);
+            ends.Add(dated.OrderByDescending(found => found.Value.Text, StringComparer.Ordinal).First().Value);
 
-        foreach (var (name, value, _) in dated)
+        foreach (var (value, _) in dated)
         {
-            var end = ends.Contains(name);
-            query[name] = end ? "{{window.end}}" : "{{window.start}}";
-            comments[$"request.query.{name}"] = $"guessed: '{value}' looks like the {(end ? "end" : "start")} of a time range";
+            var end = ends.Contains(value);
+            sent.Set(value, end ? "{{window.end}}" : "{{window.start}}");
+            var guess = $"guessed: '{value.Text}' {(value.InBody ? $"at {value.Param} " : "")}looks like the {(end ? "end" : "start")} of a time range";
+            comments[value.Field] = comments.TryGetValue(value.Field, out var said) ? $"{said}; {guess["guessed: ".Length..]}" : guess;
         }
 
         var formats = dated.Select(found => found.Format!.Value).Distinct().ToList();
         if (formats.Count > 1)
-            notes.Add("The dates in the query are written in different formats; the recipe writes them all as the first one. Check the API accepts that.");
+            notes.Add("The dates in the request are written in different formats; the recipe writes them all as the first one. Check the API accepts that.");
 
         return formats[0] == WindowFormat.Iso8601 ? null : new HttpRecipeWindow { Format = formats[0] };
     }
 
     private static HttpRecipePagination? Pagination(
-        JsonElement answer, JsonElement? records, IReadOnlyDictionary<string, string> headers, Dictionary<string, string> query, Dictionary<string, string> comments)
+        JsonElement answer, JsonElement? records, IReadOnlyDictionary<string, string> headers, RequestValues sent, Dictionary<string, string> comments, List<string> notes)
     {
         if (headers.TryGetValue("Link", out var link) && link.Contains("rel=\"next\"", StringComparison.OrdinalIgnoreCase))
         {
             if (NextLink.Numbered(NextLink.Target(link)) is { } numbered && records is { } listed)
-                return Numbered(numbered, "the answer's Link header", listed.GetArrayLength(), query, comments);
+                return Numbered(numbered, "the answer's Link header", listed.GetArrayLength(), sent, comments);
 
             comments["pagination"] = "the answer's Link header has rel=\"next\"";
             return new HttpRecipePagination { Type = PaginationType.LinkHeader };
@@ -137,48 +142,51 @@ internal static partial class Inference
         if (nextUrl.Path is not null)
         {
             if (NextLink.Numbered(nextUrl.Value.GetString()) is { } numbered && records is { } listed)
-                return Numbered(numbered, nextUrl.Path, listed.GetArrayLength(), query, comments);
+                return Numbered(numbered, nextUrl.Path, listed.GetArrayLength(), sent, comments);
 
             comments["pagination"] = $"guessed: {nextUrl.Path} holds the URL of the next page";
             return new HttpRecipePagination { Type = PaginationType.NextUrl, From = nextUrl.Path };
         }
 
-        var (size, sizeParam) = Size(query);
+        var given = Size(sent);
+        int? size = given is null ? null : int.Parse(given.Text, CultureInfo.InvariantCulture);
         var hasMore = fields.FirstOrDefault(field => HasMoreFields.Contains(field.Name, StringComparer.OrdinalIgnoreCase) && field.Value.ValueKind is JsonValueKind.True or JsonValueKind.False);
         var cursor = fields.FirstOrDefault(field => CursorFields.Contains(field.Name, StringComparer.OrdinalIgnoreCase) && field.Value.ValueKind is JsonValueKind.String or JsonValueKind.Number);
         if (cursor.Path is not null)
         {
-            var param = query.Keys.FirstOrDefault(name => CursorParams.Contains(name, StringComparer.OrdinalIgnoreCase)) ?? CursorParam(cursor.Name);
-            comments["pagination"] = $"guessed: {cursor.Path} holds the next cursor, sent back as the '{param}' query parameter";
-            query.Remove(param);
+            var named = Take(sent, CursorParams);
+            var param = named ?? sent.Place(sent.IsGraphQl ? "after" : CursorParam(cursor.Name));
+            comments["pagination"] = $"guessed: {cursor.Path} holds the next cursor, sent back {(PagedInBody(param) ? $"in the body at {param}" : $"as the '{param}' query parameter")}";
+            if (named is null && sent.IsGraphQl)
+                notes.Add("The GraphQL query takes no cursor yet, so every page would be the first: declare $after in it and give it to the list, as in query($after: String) { orders(first: 100, after: $after) { ... } }.");
+
             return new HttpRecipePagination
             {
-                Type = PaginationType.Cursor, Param = param, From = cursor.Path, Size = size, SizeParam = sizeParam, HasMore = hasMore.Path
+                Type = PaginationType.Cursor, Param = param, From = cursor.Path, Size = size, SizeParam = Take(sent, given), HasMore = hasMore.Path
             };
         }
 
         if (hasMore.Path is not null && records is { } array && array.GetArrayLength() > 0 && array[0].ValueKind == JsonValueKind.Object && array[0].TryGetProperty("id", out _))
         {
-            var param = query.Keys.FirstOrDefault(name => CursorParams.Contains(name, StringComparer.OrdinalIgnoreCase)) ?? "starting_after";
+            var param = Take(sent, CursorParams) ?? sent.Place("starting_after");
             comments["pagination"] = $"guessed: {hasMore.Path} says more pages follow, and the next starts after the last record's id, sent as '{param}'. Check the parameter's name in the API's documentation";
-            query.Remove(param);
-            return new HttpRecipePagination { Type = PaginationType.Cursor, Param = param, FromLastRecord = "id", HasMore = hasMore.Path, Size = size, SizeParam = sizeParam };
+            return new HttpRecipePagination { Type = PaginationType.Cursor, Param = param, FromLastRecord = "id", HasMore = hasMore.Path, Size = size, SizeParam = Take(sent, given) };
         }
 
-        if (query.Keys.FirstOrDefault(name => PageParams.Contains(name, StringComparer.OrdinalIgnoreCase)) is { } page)
+        if (sent.Named(PageParams) is { } page)
         {
-            comments["pagination"] = $"the request already has a '{page}' parameter";
-            var start = int.TryParse(query[page], CultureInfo.InvariantCulture, out var first) && first != 1 ? first : (int?)null;
-            query.Remove(page);
-            return new HttpRecipePagination { Type = PaginationType.Page, Param = page, Start = start, Size = size, SizeParam = sizeParam };
+            comments["pagination"] = $"the request already has a '{page.Param}' parameter";
+            var start = int.TryParse(page.Text, CultureInfo.InvariantCulture, out var first) && first != 1 ? first : (int?)null;
+            sent.Remove(page);
+            return new HttpRecipePagination { Type = PaginationType.Page, Param = page.Param, Start = start, Size = size, SizeParam = Take(sent, given) };
         }
 
-        if (query.Keys.FirstOrDefault(name => OffsetParams.Contains(name, StringComparer.OrdinalIgnoreCase)) is { } offset && size is not null)
+        if (sent.Named(OffsetParams) is { } offset && size is not null)
         {
-            comments["pagination"] = $"the request already has an '{offset}' parameter";
-            var start = int.TryParse(query[offset], CultureInfo.InvariantCulture, out var first) && first != 0 ? first : (int?)null;
-            query.Remove(offset);
-            return new HttpRecipePagination { Type = PaginationType.Offset, Param = offset, Start = start, Size = size, SizeParam = sizeParam };
+            comments["pagination"] = $"the request already has an '{offset.Param}' parameter";
+            var start = int.TryParse(offset.Text, CultureInfo.InvariantCulture, out var first) && first != 0 ? first : (int?)null;
+            sent.Remove(offset);
+            return new HttpRecipePagination { Type = PaginationType.Offset, Param = offset.Param, Start = start, Size = size, SizeParam = Take(sent, given) };
         }
 
         return null;
@@ -189,29 +197,35 @@ internal static partial class Inference
     /// asked for: a page is known to be full when another follows it.
     /// </summary>
     private static HttpRecipePagination Numbered(
-        (string Param, int Page) next, string source, int given, Dictionary<string, string> query, Dictionary<string, string> comments)
+        (string Param, int Page) next, string source, int given, RequestValues sent, Dictionary<string, string> comments)
     {
         comments["pagination"] = $"{source} leads to the next page by its number, '{next.Param}'; asking by number lets history be read from its last page to its first, which skips no record";
-        foreach (var name in query.Keys.Where(name => name.Equals(next.Param, StringComparison.OrdinalIgnoreCase)).ToList())
-            query.Remove(name);
+        foreach (var value in sent.All.Where(value => value.Param.Equals(next.Param, StringComparison.OrdinalIgnoreCase)).ToList())
+            sent.Remove(value);
 
-        return new HttpRecipePagination { Type = PaginationType.Page, Param = next.Param, Start = next.Page == 2 ? null : next.Page - 1, Size = given, SizeParam = Size(query).Param };
+        return new HttpRecipePagination { Type = PaginationType.Page, Param = next.Param, Start = next.Page == 2 ? null : next.Page - 1, Size = given, SizeParam = Take(sent, Size(sent)) };
     }
 
-    /// <summary>The page size the request already asks for; the parameter moves into the pagination section.</summary>
-    private static (int? Size, string? Param) Size(Dictionary<string, string> query)
+    /// <summary>The page size the request already asks for. It moves into the pagination section, and stays where it is without one.</summary>
+    private static RequestValue? Size(RequestValues sent)
     {
-        foreach (var name in query.Keys.ToList())
-        {
-            if (SizeParams.Contains(name, StringComparer.OrdinalIgnoreCase) && int.TryParse(query[name], CultureInfo.InvariantCulture, out var size) && size > 0)
-            {
-                query.Remove(name);
-                return (size, name);
-            }
-        }
-
-        return (null, null);
+        var names = sent.IsGraphQl ? [.. SizeParams, "first"] : SizeParams;
+        return sent.All.FirstOrDefault(value => names.Contains(value.Name, StringComparer.OrdinalIgnoreCase)
+            && int.TryParse(value.Text, CultureInfo.InvariantCulture, out var size) && size > 0);
     }
+
+    /// <summary>What the recipe calls the value with one of these names, which leaves the request, or <c>null</c> without one.</summary>
+    private static string? Take(RequestValues sent, string[] names) => Take(sent, sent.Named(names));
+
+    private static string? Take(RequestValues sent, RequestValue? value)
+    {
+        if (value is not null)
+            sent.Remove(value);
+
+        return value?.Param;
+    }
+
+    private static bool PagedInBody(string param) => param.StartsWith("$.", StringComparison.Ordinal);
 
     private static HttpRecipeRate? Rate(HttpRecipe draft, IReadOnlyDictionary<string, string> headers, Dictionary<string, string> comments, List<string> notes)
     {
@@ -296,7 +310,7 @@ internal static partial class Inference
 
     private static IEnumerable<(string Path, string Name, JsonElement Value)> Fields(JsonElement element, string path, int depth)
     {
-        if (element.ValueKind != JsonValueKind.Object || depth > 2)
+        if (element.ValueKind != JsonValueKind.Object || depth > 3)
             yield break;
 
         foreach (var property in element.EnumerateObject())
@@ -348,9 +362,6 @@ internal static partial class Inference
         var words = Words().Split(name.ToLowerInvariant()).Where(word => word.Length > 0).ToList();
         return hints.Any(hint => words.Contains(hint) || words.Any(word => word.StartsWith(hint, StringComparison.Ordinal) || word.EndsWith(hint, StringComparison.Ordinal)));
     }
-
-    private static string? Value(Dictionary<string, string> query, string name) =>
-        query.FirstOrDefault(pair => pair.Key.Equals(name, StringComparison.OrdinalIgnoreCase)).Value;
 
     [GeneratedRegex(@"^[A-Za-z0-9_\-]+$")]
     private static partial Regex RecordPathName();

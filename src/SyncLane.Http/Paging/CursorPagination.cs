@@ -4,22 +4,32 @@ using System.Text.Json;
 namespace SyncLane.Http;
 
 /// <summary>
-/// A token from the answer, sent back in a query parameter: from a path in the answer, or from a property of the last
-/// record. The last page is the one without a token, or with the has-more flag set to <c>false</c>.
+/// A token from the answer, sent back in a query parameter or the body: from a path in the answer, or from a property of
+/// the last record. The last page is the one without a token, or with the has-more flag set to <c>false</c>.
 /// </summary>
+/// <remarks>
+/// In the query a token is text. In the body it has a type, and an API that gives a number expects a number back, so the
+/// job's cursor is then the token's JSON, quotes included, and goes back as it came.
+/// </remarks>
 internal sealed class CursorPagination(
-    string recipe, string param, RecordPath? from, string? fromLastRecord, RecordPath? hasMore, int? size, string? sizeParam) : IPaginator
+    string recipe, PagingParam param, RecordPath? from, string? fromLastRecord, RecordPath? hasMore, int? size, string? sizeParam) : IPaginator
 {
     public SyncResult<PageRequest> Request(string? cursor, int maxPages)
     {
         List<KeyValuePair<string, string>> query = [];
-        if (cursor is not null)
-            query.Add(new(param, cursor));
+        if (cursor is not null && param.Place is null)
+            query.Add(new(param.Name, cursor));
 
         if (sizeParam is not null)
             query.Add(new(sizeParam, size!.Value.ToString(CultureInfo.InvariantCulture)));
 
-        return SyncResult<PageRequest>.Success(new PageRequest(query, null));
+        var page = new PageRequest(query, null);
+        if (cursor is null || param.Place is not { } place)
+            return SyncResult<PageRequest>.Success(page);
+
+        return IsToken(cursor)
+            ? SyncResult<PageRequest>.Success(page with { Body = new BodyValue(place, cursor) })
+            : SyncResult<PageRequest>.Failure(HttpErrors.CursorUnreadable(recipe, "cursor"));
     }
 
     public SyncResult<string?> Next(string? cursor, PageAnswer answer)
@@ -50,9 +60,26 @@ internal sealed class CursorPagination(
         if (string.IsNullOrEmpty(next))
             return SyncResult<string?>.Success(null);
 
+        if (param.Place is not null)
+            next = value.GetRawText();
+
         return next == cursor
             ? SyncResult<string?>.Failure(HttpErrors.PageRepeated(recipe))
             : SyncResult<string?>.Success(next);
+    }
+
+    /// <summary>Whether a saved cursor is JSON a token can be, and not one saved while the recipe paged another way.</summary>
+    private static bool IsToken(string cursor)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(cursor);
+            return document.RootElement.ValueKind is JsonValueKind.String or JsonValueKind.Number;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     private bool Find(PageAnswer answer, out JsonElement value)

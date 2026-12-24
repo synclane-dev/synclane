@@ -227,7 +227,7 @@ internal sealed partial class Twin
         var paging = _recipe.Pagination;
         var size = paging is null ? int.MaxValue - 1 : paging.Size ?? LargestPage;
         var byLink = paging?.Type is PaginationType.NextUrl or PaginationType.LinkHeader;
-        var place = paging is null ? null : Parameter(request.RequestUri!, byLink ? AfterParam : paging.Param);
+        var place = paging is null ? null : byLink ? Parameter(request.RequestUri!, AfterParam) : Sent(request, paging.Param);
         var skip = paging?.Type switch
         {
             PaginationType.Page when place is not null => (int.Parse(place, CultureInfo.InvariantCulture) - (paging.Start ?? 1)) * size,
@@ -376,6 +376,19 @@ internal sealed partial class Twin
     {
         var kept = request.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries).Where(pair => !pair.StartsWith(AfterParam + "=", StringComparison.Ordinal));
         return $"{request.GetLeftPart(UriPartial.Path)}?{string.Join('&', kept.Append($"{AfterParam}={Mark(last)}"))}";
+    }
+
+    /// <summary>A paging value where the recipe sends it: in the query, or at a place in the body.</summary>
+    private static string? Sent(HttpRequestMessage request, string? param)
+    {
+        if (param?.StartsWith("$.", StringComparison.Ordinal) != true)
+            return Parameter(request.RequestUri!, param);
+
+        var at = JsonNode.Parse(request.Content!.ReadAsStream());
+        foreach (var name in param.Split('.')[1..])
+            at = (at as JsonObject)?[name];
+
+        return at?.ToString();
     }
 
     private static string? Parameter(Uri url, string? name) => url.Query.TrimStart('?').Split('&').Select(pair => pair.Split('=', 2))

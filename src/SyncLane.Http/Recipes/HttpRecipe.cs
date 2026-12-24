@@ -155,7 +155,10 @@ public sealed record HttpRecipePagination
     /// <summary>How the API pages.</summary>
     public required PaginationType Type { get; init; }
 
-    /// <summary>The query parameter that carries the page number, the offset or the cursor.</summary>
+    /// <summary>
+    /// What carries the page number, the offset or the cursor: the name of a query parameter, such as <c>page</c>, or a
+    /// place in <c>request.body</c>, such as <c>$.cursor</c> or <c>$.variables.after</c>.
+    /// </summary>
     public string? Param { get; init; }
 
     /// <summary>The first page number (default 1) or the first offset (default 0).</summary>
@@ -168,7 +171,10 @@ public sealed record HttpRecipePagination
     /// </summary>
     public int? Size { get; init; }
 
-    /// <summary>A query parameter to send <see cref="Size"/> in, such as <c>limit</c> or <c>per_page</c>.</summary>
+    /// <summary>
+    /// What to send <see cref="Size"/> in: the name of a query parameter, such as <c>limit</c>, or a place in
+    /// <c>request.body</c>, such as <c>$.limit</c>.
+    /// </summary>
     public string? SizeParam { get; init; }
 
     /// <summary>

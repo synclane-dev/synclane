@@ -162,6 +162,9 @@ public sealed class RehearsalTests : IDisposable
     [InlineData("last record", false)]
     [InlineData("next URL", false)]
     [InlineData("Link header", false)]
+    [InlineData("page in the body", true)]
+    [InlineData("cursor in the body", false)]
+    [InlineData("last record in the body", false)]
     public async Task The_twin_moves_pages_under_its_reader_and_a_later_window_makes_up_for_it(string paging, bool skips)
     {
         var recipe = Recipe(paging);
@@ -313,6 +316,7 @@ public sealed class RehearsalTests : IDisposable
     [InlineData("Link header", true, 100)]
     [InlineData("last record", true, 100)]
     [InlineData("change time", true, 100)]
+    [InlineData("cursor in the body", true, 100)]
     [InlineData("page", false, 20)]
     public async Task Right_settings_lose_nothing_with_a_window_that_has_no_end_or_none_at_all(string paging, bool hasStart, int movedPages)
     {
@@ -565,7 +569,7 @@ public sealed class RehearsalTests : IDisposable
         // Sequential: each page says where the next one is.
         while (true)
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            using var request = Request(url, paging.Param);
             foreach (var (name, value) in recipe.Request.Headers)
                 request.Headers.Add(name, (value == "{{window.start}}" ? Start.AddDays(-9) : until).ToString("O"));
 
@@ -594,6 +598,18 @@ public sealed class RehearsalTests : IDisposable
             if (betweenPages is not null)
                 await betweenPages();
         }
+    }
+
+    /// <summary>The page's request; a value whose name is a path goes at that place in a body instead of in the address.</summary>
+    private static HttpRequestMessage Request(string url, string? param)
+    {
+        if (param?.StartsWith("$.", StringComparison.Ordinal) != true)
+            return new HttpRequestMessage(HttpMethod.Get, url);
+
+        var parts = url.Split('?');
+        var body = parts.Length == 1 ? "null" : JsonSerializer.Serialize(parts[1].Split('=')[1]);
+        body = param.Split('.')[1..].Reverse().Aggregate(body, (inner, name) => $$"""{ "{{name}}": {{inner}} }""");
+        return new HttpRequestMessage(HttpMethod.Post, parts[0]) { Content = new StringContent(body) };
     }
 
     private sealed class Lines : IProgress<ProgressNotificationValue>
@@ -633,6 +649,9 @@ public sealed class RehearsalTests : IDisposable
         "last record" => """{ "type": "cursor", "param": "after", "fromLastRecord": "id" }""",
         "next URL" => """{ "type": "nextUrl", "from": "$.next" }""",
         "Link header" => """{ "type": "linkHeader" }""",
+        "page in the body" => """{ "type": "page", "param": "$.page.number", "size": 100, "sizeParam": "$.page.size" }""",
+        "cursor in the body" => """{ "type": "cursor", "param": "$.page.after", "from": "$.next" }""",
+        "last record in the body" => """{ "type": "cursor", "param": "$.after", "fromLastRecord": "id" }""",
         "change time" => """{ "type": "changeTime", "fromLastRecord": "updated_at", "size": 100, "sizeParam": "limit" }""",
         _ => """{ "type": "cursor", "param": "after", "from": "$.next" }"""
     };
@@ -652,6 +671,7 @@ public sealed class RehearsalTests : IDisposable
         {
           "name": "example-shop/items",
           "request": {
+            {{{(pagination.Contains("\"param\": \"$.", StringComparison.Ordinal) ? "\"method\": \"POST\", \"body\": { \"sort\": \"asc\" }," : "")}}}
             "url": "https://api.example.com/items",
             "query": { "since": "{{window.start}}", "until": "{{window.end}}" }
           },

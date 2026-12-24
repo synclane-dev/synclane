@@ -6,12 +6,18 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Added
 
+- Recipes page in a JSON body: `"param": "$.cursor"` puts the page number, offset or cursor at that place in `request.body`, and `"sizeParam": "$.limit"` the size. An API whose list of changes is a `POST` search, and a GraphQL query that lists one thing, no longer need a handler. `synclane init` finds the paging and the time window in a curl's body too, and `synclane rehearse` rehearses such a recipe. See [Paging in the body](docs/recipes.md#paging-in-the-body).
 - Complete examples where the documentation only explained: [loading as fast as a limit allows](docs/recipes.md#using-all-of-the-limit), [the calls to make before a change](docs/planning.md#before-you-change-something) and [handling an error in code](docs/errors.md#handling-an-error-in-code). They are compiled with the solution.
 
 ### Changed
 
 - Dependencies: `Npgsql` 10.0.4 and `Microsoft.Extensions.*` 10.0.16. An application that uses SyncLane needs at least these versions. One that takes `Npgsql` 11 and `Microsoft.Extensions.*` 11 itself works too: the whole test suite passes with them.
 - The `synclane` tool carries `ModelContextProtocol.Core` 2.5.0 and `System.CommandLine` 2.0.16.
+
+### Fixed
+
+- `synclane init` took a date in a parameter named like a cursor, such as `after=2026-10-01T00:00:00Z`, for the window and for the cursor at once, and the window was lost from the recipe.
+- `synclane init` left the page size out of a recipe when it found no way to the next page, and did not say that the page was full.
 
 ## [0.16.0] - 2026-12-24
 

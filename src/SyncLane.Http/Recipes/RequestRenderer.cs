@@ -19,7 +19,7 @@ internal static class RequestRenderer
 
     /// <summary>
     /// The request for one page. A page URL from the pagination replaces the recipe's URL and query; it already holds
-    /// them, as the API wrote it. Headers and body are the recipe's either way.
+    /// them, as the API wrote it. Headers and body are the recipe's either way, the body with the page's value in it.
     /// </summary>
     public static SyncResult<HttpRequestMessage> Render(CompiledRecipe recipe, Job job, PageRequest page)
     {
@@ -62,9 +62,9 @@ internal static class RequestRenderer
             request.Headers.TryAddWithoutValidation(header, value);
         }
 
-        if (recipe.Recipe.Request.Body is { } body)
+        if (recipe.Body is { } body)
         {
-            request.Content = new ByteArrayContent(Body(body, recipe.BodyStrings, Value));
+            request.Content = new ByteArrayContent(Body(body, recipe.BodyStrings, page.Body, Value));
             request.Content.Headers.ContentType = Json;
 
             foreach (var (header, template) in recipe.Headers.Where(header => header.Name.StartsWith("Content-", StringComparison.OrdinalIgnoreCase)))
@@ -111,45 +111,12 @@ internal static class RequestRenderer
         return Uri.TryCreate(url.ToString(), UriKind.Absolute, out var made) ? made : null;
     }
 
-    private static byte[] Body(JsonElement body, IReadOnlyDictionary<string, Template> strings, Func<string, string> value)
+    private static byte[] Body(JsonElement body, IReadOnlyDictionary<string, Template> strings, BodyValue? paging, Func<string, string> value)
     {
         var buffer = new ArrayBufferWriter<byte>();
         using (var writer = new Utf8JsonWriter(buffer))
-            Write(writer, body, strings, value);
+            BodyWriter.Write(writer, body, text => strings.TryGetValue(text, out var template) ? template.Render(value) : text, paging);
 
         return buffer.WrittenSpan.ToArray();
-    }
-
-    private static void Write(Utf8JsonWriter writer, JsonElement element, IReadOnlyDictionary<string, Template> strings, Func<string, string> value)
-    {
-        switch (element.ValueKind)
-        {
-            case JsonValueKind.Object:
-                writer.WriteStartObject();
-                foreach (var property in element.EnumerateObject())
-                {
-                    writer.WritePropertyName(property.Name);
-                    Write(writer, property.Value, strings, value);
-                }
-
-                writer.WriteEndObject();
-                break;
-
-            case JsonValueKind.Array:
-                writer.WriteStartArray();
-                foreach (var item in element.EnumerateArray())
-                    Write(writer, item, strings, value);
-
-                writer.WriteEndArray();
-                break;
-
-            case JsonValueKind.String when strings.TryGetValue(element.GetString()!, out var template):
-                writer.WriteStringValue(template.Render(value));
-                break;
-
-            default:
-                element.WriteTo(writer);
-                break;
-        }
     }
 }
