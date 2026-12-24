@@ -64,7 +64,7 @@ It sends nothing to the real API and asks for no credential. It needs a PostgreS
 { "mcpServers": { "synclane": { "command": "synclane", "args": ["mcp"] } } }
 ```
 
-With the .NET 10 SDK it runs without installing anything, as `"command": "dnx", "args": ["SyncLane.Cli@0.15.0", "--yes", "mcp"]`. It is listed in the MCP Registry as `io.github.synclane-dev/synclane`, and the "MCP Server" tab of this page gives the settings for VS Code and Visual Studio.
+With the .NET 10 SDK it runs without installing anything, as `"command": "dnx", "args": ["SyncLane.Cli@0.16.0", "--yes", "mcp"]`. It is listed in the MCP Registry as `io.github.synclane-dev/synclane`, and the "MCP Server" tab of this page gives the settings for VS Code and Visual Studio.
 
 It runs on your machine with your own assistant: no AI service is called and no port is opened, except on the loopback address while a rehearsal runs. The tools work only in the folder the server starts in (or `--folder`), and return what the commands print: structure, never data or credentials. Write a token as `$NAME` in the curl and set the variable in the server's environment, so it never enters the conversation. Setup for several assistants: [docs/ai.md](https://github.com/synclane-dev/synclane/blob/main/docs/ai.md).
 
