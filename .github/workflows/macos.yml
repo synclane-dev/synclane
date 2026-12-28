@@ -3,6 +3,7 @@ name: macOS
 # The unit tests on macOS, apart from CI: GitHub's macOS runners are sometimes not available at all, and a run that never
 # got one is cancelled, which showed the whole of CI as failing. Here it says only what it is. Not on pull requests, which
 # should not wait for a runner either; run it by hand from the Actions tab for a change that may behave differently there.
+# On Intel, because the shortage is one of Apple silicon above all: https://github.com/actions/runner-images/issues/15291
 on:
   push:
     branches: [main]
@@ -20,8 +21,8 @@ concurrency:
 
 jobs:
   tests:
-    name: Unit tests on macos-latest
-    runs-on: macos-latest
+    name: Unit tests on macos-26-intel
+    runs-on: macos-26-intel
     timeout-minutes: 20
 
     steps:
